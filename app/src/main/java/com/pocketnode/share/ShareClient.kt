@@ -147,6 +147,11 @@ class ShareClient(private val context: Context) {
                 val size = file.getLong("size")
                 val modified = file.optLong("lastModified", 0)
                 if (!includeFilters && path.startsWith("indexes/")) continue
+                if (!isAllowedSharePath(path)) {
+                    Log.e(TAG, "Refusing manifest entry outside the allowed directories: $path")
+                    _state.value = DownloadState(phase = "Error: the sender offered an unexpected file")
+                    return@withContext false
+                }
                 downloadList.add(FileEntry(path, size, modified))
             }
 
@@ -194,6 +199,11 @@ class ShareClient(private val context: Context) {
                 val path = entry.path
                 val size = entry.size
                 val targetFile = File(bitcoinDir, path)
+                // Second check on the resolved file: it must stay inside bitcoinDir
+                if (!targetFile.canonicalPath.startsWith(bitcoinDir.canonicalPath + File.separator)) {
+                    Log.e(TAG, "Refusing path that resolves outside bitcoinDir: $path")
+                    return@withContext false
+                }
                 targetFile.parentFile?.mkdirs()
 
                 // Resume support: skip files with matching size and date
@@ -285,5 +295,18 @@ class ShareClient(private val context: Context) {
             _state.value = _state.value.copy(phase = "Error: ${e.message}")
             false
         }
+    }
+
+    /**
+     * Paths the receiver accepts from a manifest. The manifest comes from the
+     * sender, so it is checked here too: without this a hostile sender could
+     * write bitcoin.conf or ../lightning/mnemonic on the receiving phone.
+     */
+    internal fun isAllowedSharePath(path: String): Boolean {
+        val p = path.replace("\\", "/")
+        if (p.isEmpty() || p.startsWith("/") || p.contains('\u0000')) return false
+        if (p.split("/").any { it.isEmpty() || it == "." || it == ".." }) return false
+        if (p == "fee_estimates.dat") return true
+        return listOf("chainstate/", "blocks/", "indexes/").any { p.startsWith(it) }
     }
 }

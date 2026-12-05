@@ -388,7 +388,7 @@ class ShareServer(private val context: Context) {
 
         // Only allow files under known directories
         val allowedPrefixes = listOf("chainstate/", "blocks/", "indexes/")
-        if (allowedPrefixes.none { normalized.startsWith(it) }) {
+        if (normalized != "fee_estimates.dat" && allowedPrefixes.none { normalized.startsWith(it) }) {
             sendResponse(socket, 403, "Forbidden", "Path not in allowed directories")
             return
         }
