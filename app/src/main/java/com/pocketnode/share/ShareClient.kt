@@ -21,6 +21,19 @@ class ShareClient(private val context: Context) {
 
     companion object {
         private const val TAG = "ShareClient"
+
+        /**
+         * Paths the receiver accepts from a manifest. The manifest comes from the
+         * sender, so it is checked here too: without this a hostile sender could
+         * write bitcoin.conf or ../lightning/mnemonic on the receiving phone.
+         */
+        internal fun isAllowedSharePath(path: String): Boolean {
+            val p = path.replace("\\", "/")
+            if (p.isEmpty() || p.startsWith("/") || p.contains('\u0000')) return false
+            if (p.split("/").any { it.isEmpty() || it == "." || it == ".." }) return false
+            if (p == "fee_estimates.dat") return true
+            return listOf("chainstate/", "blocks/", "indexes/").any { p.startsWith(it) }
+        }
     }
 
     data class ShareInfo(
@@ -295,18 +308,5 @@ class ShareClient(private val context: Context) {
             _state.value = _state.value.copy(phase = "Error: ${e.message}")
             false
         }
-    }
-
-    /**
-     * Paths the receiver accepts from a manifest. The manifest comes from the
-     * sender, so it is checked here too: without this a hostile sender could
-     * write bitcoin.conf or ../lightning/mnemonic on the receiving phone.
-     */
-    internal fun isAllowedSharePath(path: String): Boolean {
-        val p = path.replace("\\", "/")
-        if (p.isEmpty() || p.startsWith("/") || p.contains('\u0000')) return false
-        if (p.split("/").any { it.isEmpty() || it == "." || it == ".." }) return false
-        if (p == "fee_estimates.dat") return true
-        return listOf("chainstate/", "blocks/", "indexes/").any { p.startsWith(it) }
     }
 }
