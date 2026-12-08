@@ -179,7 +179,7 @@ class ChainstateManager private constructor(private val context: Context) {
 
                 // Delete any old remote archive first
                 try {
-                    val cleanSession = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+                    val cleanSession = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
                     SshUtils.execSudo(cleanSession, sshPassword,
                         "rm -f /home/$SFTP_USERNAME/snapshots/$ARCHIVE_NAME 2>/dev/null")
                     cleanSession.disconnect()
@@ -190,7 +190,7 @@ class ChainstateManager private constructor(private val context: Context) {
                 _state.value = ChainstateState(step = Step.STOPPING_REMOTE,
                     progress = "Connecting to remote node...")
 
-                val setupSession = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+                val setupSession = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
 
                 // Save host info + admin username for watchtower detection (no password stored)
                 context.getSharedPreferences("ssh_prefs", Context.MODE_PRIVATE).edit()
@@ -215,7 +215,7 @@ class ChainstateManager private constructor(private val context: Context) {
                 _state.value = _state.value.copy(step = Step.STOPPING_REMOTE,
                     progress = "Stopping remote node for consistent snapshot...")
 
-                val archiveSession = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+                val archiveSession = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
 
                 // Detect if Docker
                 val containerName = SshUtils.detectDockerContainer(archiveSession, sshPassword)
@@ -285,7 +285,7 @@ class ChainstateManager private constructor(private val context: Context) {
                 }
 
                 // Monitor archive creation in parallel
-                val monitorSession = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+                val monitorSession = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
                 val monitorJob = CoroutineScope(Dispatchers.IO).launch {
                     // ~12 GB without filters, ~25 GB with filters
                     val expectedSize = if (hasFilters) 25_000_000_000L else 12_000_000_000L
@@ -332,7 +332,7 @@ class ChainstateManager private constructor(private val context: Context) {
                 } else false
                 if (!archiveVerified) {
                     // Fallback: check via admin SSH
-                    val verifySession = SshUtils.connectSsh(sshHost, sshPort, sshUser!!, sshPassword)
+                    val verifySession = SshUtils.connectSsh(context, sshHost, sshPort, sshUser!!, sshPassword)
                     val verifyResult = SshUtils.execSudo(verifySession, sshPassword,
                         "test -f /home/$SFTP_USERNAME/snapshots/$ARCHIVE_NAME && stat -c%s /home/$SFTP_USERNAME/snapshots/$ARCHIVE_NAME")
                         .trim().lines().lastOrNull()?.trim()
@@ -603,7 +603,7 @@ class ChainstateManager private constructor(private val context: Context) {
             var watchtowerMsg = ""
             try {
                 _state.value = _state.value.copy(progress = "Checking for Lightning watchtower...")
-                val wtSession = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+                val wtSession = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
                 val wtManager = com.pocketnode.service.WatchtowerManager(context)
                 val wtResult = wtManager.autoSetup(wtSession, sshPassword)
                 wtSession.disconnect()
@@ -639,7 +639,7 @@ class ChainstateManager private constructor(private val context: Context) {
     suspend fun checkArchiveExists(host: String, port: Int, user: String, password: String): Boolean =
         withContext(Dispatchers.IO) {
             try {
-                val session = SshUtils.connectSsh(host, port, user, password)
+                val session = SshUtils.connectSsh(context, host, port, user, password)
                 val channel = session.openChannel("sftp") as com.jcraft.jsch.ChannelSftp
                 channel.connect(10_000)
                 val attrs = channel.stat("/snapshots/$ARCHIVE_NAME")

@@ -352,13 +352,12 @@ class WatchtowerBridge(private val context: Context) {
             jsch.addIdentity(keyFile.absolutePath)
         }
 
-        val sshSession = jsch.getSession(sshUser, sshHost, sshPort)
-        sshSession.setConfig("StrictHostKeyChecking", "no")
+        val sshSession = com.pocketnode.ssh.SshHostKeys.session(context, jsch, sshUser, sshHost, sshPort)
         val sshPassword = prefs.getString("ssh_password", null)
         if (sshPassword != null) {
             sshSession.setPassword(sshPassword)
         }
-        sshSession.connect(15000)
+        com.pocketnode.ssh.SshHostKeys.connect(sshSession, 15000)
 
         val localPort = sshSession.setPortForwardingL(0, towerOnion, towerPort)
         Log.i(TAG, "SSH tunnel established, local port $localPort -> $towerOnion:$towerPort")

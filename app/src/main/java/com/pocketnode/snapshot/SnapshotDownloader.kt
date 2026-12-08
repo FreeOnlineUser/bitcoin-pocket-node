@@ -227,12 +227,11 @@ class SnapshotDownloader(private val context: Context) {
 
         try {
             val jsch = JSch()
-            val session = jsch.getSession(username, host, port)
+            val session = com.pocketnode.ssh.SshHostKeys.session(context, jsch, username, host, port)
             session.setPassword(password)
-            session.setConfig("StrictHostKeyChecking", "no")
 
             Log.i(TAG, "SFTP connecting to $host:$port...")
-            session.connect(15_000)
+            com.pocketnode.ssh.SshHostKeys.connect(session, 15_000)
 
             val channel = session.openChannel("sftp") as ChannelSftp
             channel.connect(15_000)

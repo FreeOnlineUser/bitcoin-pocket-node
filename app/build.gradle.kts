@@ -135,7 +135,7 @@ dependencies {
     implementation("androidx.camera:camera-view:1.3.1")
 
     // SSH/SFTP
-    implementation("com.jcraft:jsch:0.1.55")
+    implementation("com.github.mwiede:jsch:2.28.9")
 
     // Archive extraction (tar.gz) — Android doesn't have tar
     implementation("org.apache.commons:commons-compress:1.26.1")

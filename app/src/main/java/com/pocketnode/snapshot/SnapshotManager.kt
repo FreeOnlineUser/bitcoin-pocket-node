@@ -111,10 +111,9 @@ class SnapshotManager(private val context: Context) {
     suspend fun triggerSnapshotCopy(sshHost: String, sshPort: Int, sshUser: String, sshPassword: String): Boolean {
         try {
             val jsch = com.jcraft.jsch.JSch()
-            val session = jsch.getSession(sshUser, sshHost, sshPort)
+            val session = com.pocketnode.ssh.SshHostKeys.session(context, jsch, sshUser, sshHost, sshPort)
             session.setPassword(sshPassword)
-            session.setConfig("StrictHostKeyChecking", "no")
-            session.connect(15_000)
+            com.pocketnode.ssh.SshHostKeys.connect(session, 15_000)
 
             val channel = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
             channel.setCommand("echo '$sshPassword' | sudo -S /usr/local/bin/pocketnode-copy-snapshot.sh 2>&1")

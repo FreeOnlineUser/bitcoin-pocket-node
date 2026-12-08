@@ -87,7 +87,7 @@ class WatchtowerManager(private val context: Context) {
      */
     fun manualSetup(host: String, port: Int, user: String, password: String): SetupResult {
         return try {
-            val session = SshUtils.connectSsh(host, port, user, password)
+            val session = SshUtils.connectSsh(context, host, port, user, password)
             try {
                 autoSetup(session, password)
             } finally {

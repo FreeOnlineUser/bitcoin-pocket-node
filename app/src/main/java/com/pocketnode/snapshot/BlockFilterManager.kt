@@ -93,7 +93,7 @@ class BlockFilterManager(private val context: Context) {
     ): Long = withContext(Dispatchers.IO) {
         try {
             _state.value = FilterState(step = Step.CONNECTING, progress = "Connecting to source node...")
-            val session = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+            val session = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
 
             _state.value = _state.value.copy(step = Step.CHECKING_DONOR, progress = "Looking for block filters...")
             val bitcoinDir = SshUtils.findBitcoinDataDir(session, sshPassword)
@@ -142,7 +142,7 @@ class BlockFilterManager(private val context: Context) {
             _state.value = _state.value.copy(step = Step.ENABLING_ON_DONOR,
                 progress = "Enabling block filters on source node...")
 
-            val session = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+            val session = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
             val bitcoinDir = SshUtils.findBitcoinDataDir(session, sshPassword)
             if (bitcoinDir.isEmpty()) {
                 session.disconnect()
@@ -194,7 +194,7 @@ class BlockFilterManager(private val context: Context) {
         sshHost: String, sshPort: Int, sshUser: String, sshPassword: String
     ): Boolean? = withContext(Dispatchers.IO) {
         try {
-            val session = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+            val session = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
             val bitcoinDir = SshUtils.findBitcoinDataDir(session, sshPassword)
 
             // Try bitcoin-cli getindexinfo
@@ -258,7 +258,7 @@ class BlockFilterManager(private val context: Context) {
             _state.value = _state.value.copy(step = Step.CONNECTING,
                 progress = "Connecting to source node...")
 
-            val session = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+            val session = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
 
             // Save host info + admin username for watchtower detection (no password stored)
             context.getSharedPreferences("ssh_prefs", android.content.Context.MODE_PRIVATE).edit()
@@ -361,7 +361,7 @@ class BlockFilterManager(private val context: Context) {
 
             // Clean up remote archive
             try {
-                val cleanSession = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+                val cleanSession = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
                 SshUtils.execSudo(cleanSession, sshPassword, "rm -f '$archivePath'")
                 cleanSession.disconnect()
             } catch (_: Exception) {}
@@ -413,7 +413,7 @@ class BlockFilterManager(private val context: Context) {
             var watchtowerMsg = ""
             try {
                 _state.value = _state.value.copy(progress = "Checking for Lightning watchtower...")
-                val wtSession = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+                val wtSession = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
                 val wtManager = com.pocketnode.service.WatchtowerManager(context)
                 val wtResult = wtManager.autoSetup(wtSession, sshPassword)
                 wtSession.disconnect()
@@ -445,7 +445,7 @@ class BlockFilterManager(private val context: Context) {
             _state.value = _state.value.copy(step = Step.REVERTING_DONOR,
                 progress = "Reverting source node config...")
 
-            val session = SshUtils.connectSsh(sshHost, sshPort, sshUser, sshPassword)
+            val session = SshUtils.connectSsh(context, sshHost, sshPort, sshUser, sshPassword)
             val bitcoinDir = SshUtils.findBitcoinDataDir(session, sshPassword)
             val confPath = "$bitcoinDir/bitcoin.conf"
 

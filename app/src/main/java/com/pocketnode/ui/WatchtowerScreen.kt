@@ -471,10 +471,9 @@ private fun testTowerConnection(context: android.content.Context): String {
         val keyFileSSH = java.io.File(context.filesDir, "ssh_key")
         if (keyFileSSH.exists()) jsch.addIdentity(keyFileSSH.absolutePath)
 
-        val session = jsch.getSession(sshUser, sshHost, sshPort)
-        session.setConfig("StrictHostKeyChecking", "no")
+        val session = com.pocketnode.ssh.SshHostKeys.session(context, jsch, sshUser, sshHost, sshPort)
         if (sshPassword != null) session.setPassword(sshPassword)
-        session.connect(15000)
+        com.pocketnode.ssh.SshHostKeys.connect(session, 15000)
 
         val localPort = session.setPortForwardingL(0, towerOnion ?: "127.0.0.1", towerPort)
 

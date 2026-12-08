@@ -104,10 +104,9 @@ class NodeSetupManager(private val context: Context) {
         var session: Session? = null
         try {
             val jsch = JSch()
-            session = jsch.getSession(adminUser, adminHost, adminPort)
+            session = com.pocketnode.ssh.SshHostKeys.session(context, jsch, adminUser, adminHost, adminPort)
             session.setPassword(adminPassword)
-            session.setConfig("StrictHostKeyChecking", "no")
-            session.connect(15_000)
+            com.pocketnode.ssh.SshHostKeys.connect(session, 15_000)
 
             // Remove user
             execSudo(session, adminPassword, "userdel -r $SFTP_USERNAME 2>/dev/null || true")
@@ -165,12 +164,11 @@ class NodeSetupManager(private val context: Context) {
         var session: Session? = null
         try {
             val jsch = JSch()
-            session = jsch.getSession(sshUser, host, sshPort)
+            session = com.pocketnode.ssh.SshHostKeys.session(context, jsch, sshUser, host, sshPort)
             session.setPassword(sshPassword)
-            session.setConfig("StrictHostKeyChecking", "no")
 
             log("Connecting to $host:$sshPort...")
-            session.connect(15_000)
+            com.pocketnode.ssh.SshHostKeys.connect(session, 15_000)
             log("Connected.")
 
             // Detect platform

@@ -11,12 +11,10 @@ import java.io.ByteArrayOutputStream
  */
 object SshUtils {
 
-    fun connectSsh(host: String, port: Int, user: String, password: String): Session {
-        val jsch = JSch()
-        val session = jsch.getSession(user, host, port)
+    fun connectSsh(context: android.content.Context, host: String, port: Int, user: String, password: String): Session {
+        val session = SshHostKeys.session(context, JSch(), user, host, port)
         session.setPassword(password)
-        session.setConfig("StrictHostKeyChecking", "no")
-        session.connect(15_000)
+        SshHostKeys.connect(session, 15_000)
         return session
     }
 
