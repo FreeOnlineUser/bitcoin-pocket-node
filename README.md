@@ -450,6 +450,7 @@ app/src/main/java/com/pocketnode/
 - [Built-in Tor Design](docs/BUILT-IN-TOR.md)
 - [iOS Port Feasibility](docs/IOS-PORT.md)
 - [Phone-to-Phone Sharing](docs/PHONE-TO-PHONE.md)
+- [Measuring a Node on a Phone](docs/MEASURING.md)
 
 ## Roadmap
 
