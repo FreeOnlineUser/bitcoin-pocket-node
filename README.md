@@ -238,6 +238,17 @@ You can view the pocketnode credentials and **fully remove access** from the app
 - No internet-facing ports. RPC and Electrum server are both localhost only
 - When Tor enabled, all outbound connections route through embedded Arti SOCKS proxy with stream isolation
 
+### Verifying a Release
+Each GitHub release comes with a `SHA256SUMS` file next to the APK. After downloading both into the same folder:
+
+```bash
+sha256sum -c SHA256SUMS          # Linux
+shasum -a 256 -c SHA256SUMS      # macOS
+```
+
+The release notes also give the SHA-256 of the signing certificate; `apksigner verify --print-certs` on the APK must
+show the same value. Maintainers create the file with `./scripts/release-checksums.sh <apk>` before uploading.
+
 ## Lightning Support
 
 Built-in Lightning wallet powered by [LDK](https://lightningdevkit.org/) (ldk-node 0.7.0). Runs in-process, connects to your local bitcoind via RPC. No external apps needed.
