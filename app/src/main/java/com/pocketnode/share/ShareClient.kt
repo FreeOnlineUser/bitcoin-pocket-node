@@ -34,6 +34,29 @@ class ShareClient(private val context: Context) {
             if (p == "fee_estimates.dat") return true
             return listOf("chainstate/", "blocks/", "indexes/").any { p.startsWith(it) }
         }
+
+        private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
+
+        /** How long the sender may take to hash its files before the manifest arrives. */
+        private const val MANIFEST_READ_TIMEOUT_MS = 31 * 60_000
+
+        /**
+         * Read a response body signed with the share code. Returns null and says why
+         * through [onError] if the signature is missing or wrong.
+         */
+        internal fun readSigned(conn: HttpURLConnection, code: String, onError: (String) -> Unit): ByteArray? {
+            val body = conn.inputStream.use { it.readBytes() }
+            val mac = conn.getHeaderField(ShareAuth.MAC_HEADER)
+            if (mac == null) {
+                onError("Error: the other phone runs an older Pocket Node. Update it to share safely.")
+                return null
+            }
+            if (!ShareAuth.verify(code, body, mac)) {
+                onError("Error: the code doesn't match. Scan the QR on the phone you want to copy from.")
+                return null
+            }
+            return body
+        }
     }
 
     data class ShareInfo(
@@ -86,14 +109,17 @@ class ShareClient(private val context: Context) {
      * Fetch and merge peer channel minimums from the share server.
      * Merges with local data (keeps the larger value if both exist).
      */
-    suspend fun fetchPeerLimits(host: String, port: Int = ShareServer.PORT): Int = withContext(Dispatchers.IO) {
+    suspend fun fetchPeerLimits(host: String, port: Int = ShareServer.PORT, code: String): Int = withContext(Dispatchers.IO) {
         try {
             val conn = com.pocketnode.tor.TorAwareHttp.openRouted("http://$host:$port/peer-limits")
             conn.connectTimeout = 5_000
             conn.readTimeout = if (host.endsWith(".onion")) 30_000 else 5_000
             if (conn.responseCode != 200) return@withContext 0
 
-            val json = JSONObject(conn.inputStream.bufferedReader().readText())
+            val body = readSigned(conn, code) { Log.w(TAG, "Ignoring peer limits from $host: $it") }
+                ?: return@withContext 0
+            val raw = JSONObject(String(body, Charsets.UTF_8))
+            val json = JSONObject(PeerLimitsShare.shareable(raw.keys().asSequence().associateWith { raw.get(it) }))
             val prefs = context.getSharedPreferences("peer_channel_limits", Context.MODE_PRIVATE)
             val editor = prefs.edit()
             var merged = 0
@@ -132,40 +158,49 @@ class ShareClient(private val context: Context) {
     suspend fun downloadChainstate(
         host: String,
         port: Int = ShareServer.PORT,
+        code: String,
         includeFilters: Boolean = true
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            _state.value = DownloadState(phase = "Fetching file list...")
+            _state.value = DownloadState(phase = "Waiting for the other phone to check its files...")
 
-            // Get manifest
+            // Get manifest (the sender hashes every file first, which can take a few minutes)
             val manifestConn = com.pocketnode.tor.TorAwareHttp.openRouted("http://$host:$port/manifest")
             manifestConn.connectTimeout = 10_000
-            manifestConn.readTimeout = if (host.endsWith(".onion")) 60_000 else 30_000
+            manifestConn.readTimeout = MANIFEST_READ_TIMEOUT_MS
             if (manifestConn.responseCode != 200) {
-                val error = manifestConn.inputStream.bufferedReader().readText()
+                val error = (manifestConn.errorStream ?: manifestConn.inputStream).bufferedReader().readText()
                 _state.value = _state.value.copy(phase = "Error: $error")
                 return@withContext false
             }
 
-            val manifest = JSONObject(manifestConn.inputStream.bufferedReader().readText())
+            val manifestBody = readSigned(manifestConn, code) { _state.value = DownloadState(phase = it) }
+                ?: return@withContext false
+            val manifest = JSONObject(String(manifestBody, Charsets.UTF_8))
             val files = manifest.getJSONArray("files")
             val totalSize = manifest.getLong("totalSize")
 
             // Filter out block filters if not wanted
-            data class FileEntry(val path: String, val size: Long, val lastModified: Long)
+            data class FileEntry(val path: String, val size: Long, val lastModified: Long, val sha256: String)
             val downloadList = mutableListOf<FileEntry>()
             for (i in 0 until files.length()) {
                 val file = files.getJSONObject(i)
                 val path = file.getString("path")
                 val size = file.getLong("size")
                 val modified = file.optLong("lastModified", 0)
+                val sha256 = file.optString("sha256", "").lowercase()
                 if (!includeFilters && path.startsWith("indexes/")) continue
                 if (!isAllowedSharePath(path)) {
                     Log.e(TAG, "Refusing manifest entry outside the allowed directories: $path")
                     _state.value = DownloadState(phase = "Error: the sender offered an unexpected file")
                     return@withContext false
                 }
-                downloadList.add(FileEntry(path, size, modified))
+                if (!SHA256_HEX.matches(sha256)) {
+                    Log.e(TAG, "Manifest entry without a hash: $path")
+                    _state.value = DownloadState(phase = "Error: the sender's file list is incomplete")
+                    return@withContext false
+                }
+                downloadList.add(FileEntry(path, size, modified, sha256))
             }
 
             val filteredTotal = downloadList.sumOf { it.size }
@@ -219,12 +254,11 @@ class ShareClient(private val context: Context) {
                 }
                 targetFile.parentFile?.mkdirs()
 
-                // Resume support: skip files with matching size and date
+                // Resume support: skip a file we already hold with the right hash
                 // Always re-download chainstate (small, must be consistent with blocks)
                 val isChainstate = path.startsWith("chainstate/")
-                val remoteModified = entry.lastModified
-                val sameDate = remoteModified == 0L || targetFile.lastModified() >= remoteModified
-                if (!isChainstate && targetFile.exists() && targetFile.length() == size && sameDate) {
+                if (!isChainstate && targetFile.exists() && targetFile.length() == size &&
+                    ShareAuth.sha256(targetFile) == entry.sha256) {
                     bytesDownloaded += size
                     _state.value = _state.value.copy(
                         filesCompleted = index + 1,
@@ -250,9 +284,10 @@ class ShareClient(private val context: Context) {
                     return@withContext false
                 }
 
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
                 try {
                     fileConn.inputStream.use { input ->
-                        targetFile.outputStream().use { output ->
+                        java.security.DigestOutputStream(targetFile.outputStream(), digest).use { output ->
                             val buffer = ByteArray(65536)
                             var fileDownloaded = 0L
                             var read: Int
@@ -280,6 +315,14 @@ class ShareClient(private val context: Context) {
                     // Delete partial file so resume doesn't skip a corrupt file
                     try { targetFile.delete() } catch (_: Exception) {}
                     throw e
+                }
+
+                val got = digest.digest().joinToString("") { "%02x".format(it) }
+                if (got != entry.sha256) {
+                    targetFile.delete()
+                    Log.e(TAG, "Hash mismatch on $path: expected ${entry.sha256}, got $got")
+                    _state.value = _state.value.copy(phase = "Error: $path arrived damaged or altered. Try again.")
+                    return@withContext false
                 }
             }
 

@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.pocketnode.share.ShareAuth
 import com.pocketnode.share.ShareServer
 import com.pocketnode.ui.lightning.QrCodeImage
 import kotlinx.coroutines.delay
@@ -167,8 +168,11 @@ fun ShareScreen(
 
             } else {
                 // Server running - show QR code
-                val qrData = remember(serverIp) {
-                    "http://${serverIp ?: "unknown"}:${ShareServer.PORT}"
+                val shareCode by ShareServer.codeFlow.collectAsState()
+                val preparePercent by ShareServer.preparePercentFlow.collectAsState()
+                // The code rides in the URL fragment: a camera app opening the link never sends it
+                val qrData = remember(serverIp, shareCode) {
+                    "http://${serverIp ?: "unknown"}:${ShareServer.PORT}/#k=${shareCode ?: ""}"
                 }
 
                 Text(
@@ -217,10 +221,27 @@ fun ShareScreen(
                         QrCodeImage(data = qrData, size = 280)
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "Scan with any camera or QR reader",
+                            "Scan from Pocket Node on the other phone",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.Gray
                         )
+                        shareCode?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                ShareAuth.displayCode(it),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.Black
+                            )
+                        }
+                        if (preparePercent < 100) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Checking files before sharing: $preparePercent%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.Gray
+                            )
+                        }
                     }
                 }
 

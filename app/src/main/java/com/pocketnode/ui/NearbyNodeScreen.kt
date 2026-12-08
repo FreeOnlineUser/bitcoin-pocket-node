@@ -19,6 +19,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.pocketnode.service.BitcoindService
+import com.pocketnode.share.ShareAuth
 import com.pocketnode.share.ShareClient
 import com.pocketnode.share.ShareServer
 import com.pocketnode.util.ConfigGenerator
@@ -55,27 +56,18 @@ fun NearbyNodeScreen(
     var downloading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var includeFilters by remember { mutableStateOf(false) }
+    // The sharing phone's one-time code: proves the files came from the phone the user scanned
+    var codeInput by remember { mutableStateOf("") }
+    val code = ShareAuth.normalizeCode(codeInput)
 
     // Process QR scan result from navigation
     LaunchedEffect(scannedQrData) {
         if (scannedQrData != null) {
             onConsumeQr()
-            try {
-                val json = org.json.JSONObject(scannedQrData)
-                host = json.getString("host")
-                port = json.optInt("port", ShareServer.PORT)
-            } catch (_: Exception) {
-                try {
-                    val url = java.net.URL(scannedQrData)
-                    host = url.host
-                    port = if (url.port > 0) url.port else ShareServer.PORT
-                } catch (_: Exception) {
-                    val parts = scannedQrData.split(":")
-                    if (parts.size >= 2) {
-                        host = parts[0]
-                        port = parts[1].toIntOrNull() ?: ShareServer.PORT
-                    }
-                }
+            ShareAuth.parseQr(scannedQrData, ShareServer.PORT)?.let { t ->
+                host = t.host
+                port = t.port
+                t.code?.let { codeInput = ShareAuth.displayCode(it) }
             }
             if (host.isNotEmpty()) {
                 serverInfo = client.getInfo(host, port)
@@ -350,8 +342,26 @@ fun NearbyNodeScreen(
                     }
                 }
 
+                if (code == null) {
+                    Text(
+                        "Enter the code shown under the QR on the sharing phone, or go back and scan the QR from this app.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
+                    ShareCodeField(codeInput) { codeInput = it; error = null }
+                }
+
+                Text(
+                    "The files are checked against the code, so they can only come from the phone you scanned. " +
+                        "You are still trusting that phone's copy of the chain, so only copy from someone you trust.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+
                 Button(
+                    enabled = code != null,
                     onClick = {
+                        val shareCode = code ?: return@Button
                         downloading = true
                         error = null  // Clear previous error on retry
                         scope.launch {
@@ -372,8 +382,8 @@ fun NearbyNodeScreen(
                             } catch (_: Exception) {}
 
                             // Merge peer channel limits (lightweight, runs first)
-                            client.fetchPeerLimits(host, port)
-                            val success = client.downloadChainstate(host, port, includeFilters)
+                            client.fetchPeerLimits(host, port, shareCode)
+                            val success = client.downloadChainstate(host, port, shareCode, includeFilters)
                             if (success) {
                                 // Restart bitcoind (Lightning auto-starts if flag set)
                                 try {
@@ -382,7 +392,8 @@ fun NearbyNodeScreen(
                                 } catch (_: Exception) {}
                             } else {
                                 downloading = false
-                                error = "Download failed. Check connection and try again."
+                                error = client.stateFlow.value.phase.takeIf { it.startsWith("Error") }
+                                    ?: "Download failed. Check connection and try again."
                                 // Restart node even on failure
                                 try {
                                     context.startForegroundService(
@@ -415,29 +426,14 @@ fun NearbyNodeScreen(
                 Button(
                     onClick = {
                         onScanQr { qrData ->
-                            try {
-                                // Try JSON format first: {"host": "...", "port": ...}
-                                val json = JSONObject(qrData)
-                                host = json.getString("host")
-                                port = json.optInt("port", ShareServer.PORT)
-                            } catch (_: Exception) {
-                                try {
-                                    // Try URL format: http://10.0.1.X:8432
-                                    val url = java.net.URL(qrData)
-                                    host = url.host
-                                    port = if (url.port > 0) url.port else ShareServer.PORT
-                                } catch (_: Exception) {
-                                    // Try plain host:port
-                                    val parts = qrData.split(":")
-                                    if (parts.size >= 2) {
-                                        host = parts[0]
-                                        port = parts[1].toIntOrNull() ?: ShareServer.PORT
-                                    } else {
-                                        error = "Invalid QR code"
-                                        return@onScanQr
-                                    }
-                                }
+                            val t = ShareAuth.parseQr(qrData, ShareServer.PORT)
+                            if (t == null) {
+                                error = "Invalid QR code"
+                                return@onScanQr
                             }
+                            host = t.host
+                            port = t.port
+                            t.code?.let { codeInput = ShareAuth.displayCode(it) }
                             // Auto-connect after scan
                             connecting = true
                             scope.launch {
@@ -473,6 +469,7 @@ fun NearbyNodeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
+                ShareCodeField(codeInput) { codeInput = it; error = null }
 
                 Button(
                     onClick = {
@@ -508,4 +505,17 @@ fun NearbyNodeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ShareCodeField(value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onChange(it.uppercase().take(19)) },
+        label = { Text("Code from the sharing phone") },
+        placeholder = { Text("ABCD-EFGH-JKLM-NPQR") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        isError = value.isNotBlank() && ShareAuth.normalizeCode(value) == null
+    )
 }

@@ -44,6 +44,16 @@ class ShareServer(private val context: Context) {
         val sessionFilesCompletedFlow: StateFlow<Int> = _sessionFilesCompleted
         private val _sessionComplete = MutableStateFlow(false)
         val sessionCompleteFlow: StateFlow<Boolean> = _sessionComplete
+
+        // The one-time code for this share, shown in the QR and as text
+        private val _code = MutableStateFlow<String?>(null)
+        val codeFlow: StateFlow<String?> = _code
+
+        // Hashing every file before the manifest can be signed (0-100, 100 = ready)
+        private val _preparePercent = MutableStateFlow(0)
+        val preparePercentFlow: StateFlow<Int> = _preparePercent
+
+        private const val MANIFEST_WAIT_MS = 30 * 60_000L
     }
 
     data class TransferInfo(
@@ -60,6 +70,11 @@ class ShareServer(private val context: Context) {
     private val activeConnections = AtomicInteger(0)
     private val transfers = ConcurrentHashMap<Int, TransferInfo>()
 
+    @Volatile private var code: String = ShareAuth.newCode()
+    @Volatile private var manifestBytes: ByteArray? = null
+    @Volatile private var manifestError: String? = null
+    private var prepareThread: Thread? = null
+
     // Session tracking for download progress
 
     private val bitcoinDir: File get() = File(context.filesDir, "bitcoin")
@@ -69,6 +84,22 @@ class ShareServer(private val context: Context) {
      */
     fun start() {
         if (_isRunning.value) return
+
+        code = ShareAuth.newCode()
+        _code.value = code
+        manifestBytes = null
+        manifestError = null
+        _preparePercent.value = 0
+        prepareThread = Thread {
+            try {
+                manifestBytes = buildManifest()
+                _preparePercent.value = 100
+                Log.i(TAG, "Manifest ready and signed")
+            } catch (e: Exception) {
+                manifestError = e.message ?: "could not read the node's files"
+                Log.e(TAG, "Manifest preparation failed", e)
+            }
+        }.also { it.isDaemon = true; it.start() }
 
         serverThread = Thread {
             try {
@@ -97,6 +128,11 @@ class ShareServer(private val context: Context) {
     }
 
     fun stop() {
+        prepareThread?.interrupt()
+        prepareThread = null
+        manifestBytes = null
+        _code.value = null
+        _preparePercent.value = 0
         serverThread?.interrupt()
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
@@ -279,7 +315,9 @@ class ShareServer(private val context: Context) {
     }
 
     /**
-     * GET /manifest — list of all files to download with sizes
+     * GET /manifest: every file to download with its size and SHA-256, signed
+     * with the share code (header X-Pocket-Mac). Waits for the hashing that
+     * start() kicked off.
      */
     private fun serveManifest(socket: Socket) {
         if (activeConnections.get() >= MAX_CONCURRENT) {
@@ -288,91 +326,85 @@ class ShareServer(private val context: Context) {
             return
         }
 
-        val files = JSONArray()
-        var totalSize = 0L
-
-        // Chainstate
-        addDirectoryFiles(files, File(bitcoinDir, "chainstate"), "chainstate").also { totalSize += it }
-
-        // Block index
-        addDirectoryFiles(files, File(bitcoinDir, "blocks/index"), "blocks/index").also { totalSize += it }
-
-        // XOR key
-        val xorFile = File(bitcoinDir, "blocks/xor.dat")
-        if (xorFile.exists()) {
-            files.put(JSONObject().apply {
-                put("path", "blocks/xor.dat")
-                put("size", xorFile.length())
-                put("lastModified", xorFile.lastModified())
-            })
-            totalSize += xorFile.length()
+        val deadline = System.currentTimeMillis() + MANIFEST_WAIT_MS
+        var bytes = manifestBytes
+        while (bytes == null && manifestError == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(500)
+            bytes = manifestBytes
         }
+        if (bytes == null) {
+            sendResponse(socket, 503, "Service Unavailable", manifestError ?: "Still preparing files, try again shortly")
+            return
+        }
+        sendResponse(socket, 200, "OK", bytes, "application/json",
+            mapOf(ShareAuth.MAC_HEADER to ShareAuth.mac(code, bytes)))
+    }
 
-        // Tip block files (most recent blk/rev files)
+    private data class ManifestFile(val path: String, val file: File)
+
+    private fun manifestFiles(): List<ManifestFile> {
+        val list = mutableListOf<ManifestFile>()
+        fun addDir(dir: File, prefix: String) {
+            if (!dir.exists()) return
+            dir.walkTopDown().filter { it.isFile }.sortedBy { it.path }.forEach {
+                list += ManifestFile("$prefix/${it.relativeTo(dir).invariantSeparatorsPath}", it)
+            }
+        }
+        addDir(File(bitcoinDir, "chainstate"), "chainstate")
+        addDir(File(bitcoinDir, "blocks/index"), "blocks/index")
+        File(bitcoinDir, "blocks/xor.dat").takeIf { it.exists() }?.let { list += ManifestFile("blocks/xor.dat", it) }
+
+        // Tip block files (on a pruned node every non-empty blk/rev file is near the tip)
         val blocksDir = File(bitcoinDir, "blocks")
-        val blkFiles = blocksDir.listFiles { f -> f.name.matches(Regex("blk\\d+\\.dat")) && f.length() > 0 }
-            ?.sortedByDescending { it.name } ?: emptyList()
-        val revFiles = blocksDir.listFiles { f -> f.name.matches(Regex("rev\\d+\\.dat")) && f.length() > 0 }
-            ?.sortedByDescending { it.name } ?: emptyList()
-
-        // Include all non-empty block files (on a pruned node this is just the tip files)
-        for (f in blkFiles) {
-            files.put(JSONObject().apply {
-                put("path", "blocks/${f.name}")
-                put("size", f.length())
-                put("lastModified", f.lastModified())
-            })
-            totalSize += f.length()
-        }
-        for (f in revFiles) {
-            files.put(JSONObject().apply {
-                put("path", "blocks/${f.name}")
-                put("size", f.length())
-                put("lastModified", f.lastModified())
-            })
-            totalSize += f.length()
+        for (kind in listOf("blk", "rev")) {
+            blocksDir.listFiles { f -> f.name.matches(Regex("$kind\\d+\\.dat")) && f.length() > 0 }
+                ?.sortedByDescending { it.name }
+                ?.forEach { list += ManifestFile("blocks/${it.name}", it) }
         }
 
         // Fee estimates (for fast Lightning startup)
-        val feeFile = File(bitcoinDir, "fee_estimates.dat")
-        if (feeFile.exists()) {
-            files.put(JSONObject().apply {
-                put("path", "fee_estimates.dat")
-                put("size", feeFile.length())
-                put("lastModified", feeFile.lastModified())
-            })
-            totalSize += feeFile.length()
-        }
+        File(bitcoinDir, "fee_estimates.dat").takeIf { it.exists() }?.let { list += ManifestFile("fee_estimates.dat", it) }
 
         // Block filters (optional, for Lightning)
         val filterDir = File(bitcoinDir, "indexes/blockfilter/basic")
-        if (filterDir.exists() && (filterDir.listFiles()?.size ?: 0) > 1) {
-            addDirectoryFiles(files, filterDir, "indexes/blockfilter/basic").also { totalSize += it }
-        }
+        if (filterDir.exists() && (filterDir.listFiles()?.size ?: 0) > 1) addDir(filterDir, "indexes/blockfilter/basic")
+        return list
+    }
 
-        val manifest = JSONObject().apply {
+    private fun buildManifest(): ByteArray {
+        val entries = manifestFiles()
+        val totalSize = entries.sumOf { it.file.length() }
+        var hashed = 0L
+        val files = JSONArray()
+        for (e in entries) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val size = e.file.length()
+            files.put(JSONObject().apply {
+                put("path", e.path)
+                put("size", size)
+                put("lastModified", e.file.lastModified())
+                put("sha256", ShareAuth.sha256(e.file))
+            })
+            hashed += size
+            if (totalSize > 0) _preparePercent.value = ((hashed * 99) / totalSize).toInt()
+        }
+        return JSONObject().apply {
             put("files", files)
             put("totalSize", totalSize)
             put("fileCount", files.length())
-        }
-        sendResponse(socket, 200, "OK", manifest.toString(), "application/json")
+        }.toString().toByteArray(Charsets.UTF_8)
     }
 
     /**
-     * GET /peer-limits — cached peer channel minimums learned from rejections.
-     * Shared so other phones don't have to discover the hard way.
+     * GET /peer-limits: channel minimums peers announced when they rejected an
+     * open, so other phones don't have to discover them the hard way. Nothing
+     * about this phone's own channels (see PeerLimitsShare).
      */
     private fun servePeerLimits(socket: Socket) {
         val prefs = context.getSharedPreferences("peer_channel_limits", Context.MODE_PRIVATE)
-        val limits = JSONObject()
-        prefs.all.forEach { (key, value) ->
-            when (value) {
-                is Long -> if (value > 0) limits.put(key, value)
-                is Boolean -> limits.put(key, value)
-                else -> {}
-            }
-        }
-        sendResponse(socket, 200, "OK", limits.toString(), "application/json")
+        val body = JSONObject(PeerLimitsShare.shareable(prefs.all)).toString().toByteArray(Charsets.UTF_8)
+        sendResponse(socket, 200, "OK", body, "application/json",
+            mapOf(ShareAuth.MAC_HEADER to ShareAuth.mac(code, body)))
     }
 
     /**
@@ -472,34 +504,24 @@ class ShareServer(private val context: Context) {
         }
     }
 
-    private fun addDirectoryFiles(array: JSONArray, dir: File, prefix: String): Long {
-        var size = 0L
-        if (!dir.exists()) return 0
-        dir.walkTopDown().filter { it.isFile }.forEach { file ->
-            val relativePath = "$prefix/${file.relativeTo(dir)}"
-            array.put(JSONObject().apply {
-                put("path", relativePath)
-                put("size", file.length())
-                put("lastModified", file.lastModified())
-            })
-            size += file.length()
-        }
-        return size
-    }
-
     private fun sendResponse(socket: Socket, code: Int, status: String, body: String, 
-                            contentType: String = "text/plain") {
+                            contentType: String = "text/plain") =
+        sendResponse(socket, code, status, body.toByteArray(Charsets.UTF_8), contentType)
+
+    private fun sendResponse(socket: Socket, code: Int, status: String, body: ByteArray,
+                             contentType: String, extraHeaders: Map<String, String> = emptyMap()) {
         try {
             val out = socket.getOutputStream()
-            val response = buildString {
+            val header = buildString {
                 append("HTTP/1.1 $code $status\r\n")
                 append("Content-Type: $contentType\r\n")
-                append("Content-Length: ${body.toByteArray().size}\r\n")
+                append("Content-Length: ${body.size}\r\n")
+                extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
                 append("Connection: close\r\n")
                 append("\r\n")
-                append(body)
             }
-            out.write(response.toByteArray())
+            out.write(header.toByteArray())
+            out.write(body)
             out.flush()
         } catch (_: Exception) {}
     }
