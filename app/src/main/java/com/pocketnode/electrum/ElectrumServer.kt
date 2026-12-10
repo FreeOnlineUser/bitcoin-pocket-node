@@ -38,6 +38,9 @@ class ElectrumServer(
         /** A batch from a large wallet is tens of KB; this is far above that. */
         private const val MAX_REQUEST_CHARS = 1024 * 1024
         private const val MAX_SUBSCRIPTIONS = 20_000
+        /** Wallet apps on the same phone; a handful at most. */
+        private const val MAX_CLIENTS = 16
+        private const val NOTIFY_WAIT_SECONDS = 5L
         private val SCRIPTHASH = Regex("^[0-9a-fA-F]{64}$")
     }
 
@@ -60,7 +63,13 @@ class ElectrumServer(
                     try {
                         val client = ss.accept()
                         val handler = ConnectionHandler(client)
-                        synchronized(connections) { connections.add(handler) }
+                        val full = synchronized(connections) {
+                            if (connections.size >= MAX_CLIENTS) true else { connections.add(handler); false }
+                        }
+                        if (full) {
+                            handler.close()
+                            continue
+                        }
                         Thread(handler, "electrum-client-${client.port}").start()
                         // Hold network active while wallet is connected
                         PowerModeManager.onWalletSessionStart?.invoke()
@@ -77,11 +86,12 @@ class ElectrumServer(
 
         // Start the subscription poller (checks for new blocks/tx changes)
         subscriptions.startPolling { notifications ->
-            synchronized(connections) {
-                connections.forEach { conn ->
-                    notifications.forEach { notification ->
-                        conn.sendNotification(notification)
-                    }
+            // Sockets are written to outside the list lock, so one client that
+            // stops reading can't block new connections, clean-up or stop()
+            val current = synchronized(connections) { connections.toList() }
+            current.forEach { conn ->
+                notifications.forEach { notification ->
+                    conn.sendNotification(notification)
                 }
             }
         }
@@ -91,10 +101,12 @@ class ElectrumServer(
         running.set(false)
         subscriptions.stopPolling()
         try { serverSocket?.close() } catch (_: Exception) {}
-        synchronized(connections) {
-            connections.forEach { it.close() }
+        val open = synchronized(connections) {
+            val copy = connections.toList()
             connections.clear()
+            copy
         }
+        open.forEach { it.close() }
         serverSocket = null
         acceptThread = null
         Log.i(TAG, "Electrum server stopped")
@@ -293,7 +305,7 @@ class ElectrumServer(
                             })
                         })
                     }
-                    sendJson(msg)
+                    sendJson(msg, notification = true)
                 }
                 is SubscriptionManager.Notification.ScripthashChanged -> {
                     if (notification.scripthash !in subscribedScripthashes) return
@@ -305,19 +317,36 @@ class ElectrumServer(
                             put(notification.statusHash ?: JSONObject.NULL)
                         })
                     }
-                    sendJson(msg)
+                    sendJson(msg, notification = true)
                 }
             }
         }
 
-        @Synchronized
-        private fun sendJson(json: JSONObject) {
+        private val sendLock = java.util.concurrent.locks.ReentrantLock()
+
+        /**
+         * Write one message. A notification comes from the shared poller thread:
+         * if this client is still busy with an earlier write after a few seconds
+         * it has stopped reading, and is dropped so the poller isn't held up.
+         */
+        private fun sendJson(json: JSONObject, notification: Boolean = false) {
+            if (notification) {
+                if (!sendLock.tryLock(NOTIFY_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)) {
+                    Log.w(TAG, "Dropping an Electrum client that stopped reading")
+                    close()
+                    return
+                }
+            } else {
+                sendLock.lock()
+            }
             try {
                 val s = json.toString()
                 Log.d(TAG, ">>> ${s.take(200)}")
                 writer?.println(s)
             } catch (e: Exception) {
                 Log.d(TAG, "Send failed: ${e.message}")
+            } finally {
+                sendLock.unlock()
             }
         }
 

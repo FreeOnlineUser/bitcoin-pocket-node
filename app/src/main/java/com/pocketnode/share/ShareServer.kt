@@ -27,6 +27,9 @@ class ShareServer(private val context: Context) {
         private const val TAG = "ShareServer"
         const val PORT = 8432
         const val MAX_CONCURRENT = 2
+        /** One receiver uses a handful of connections; this is far above that. */
+        private const val MAX_OPEN_CONNECTIONS = 32
+        private const val STALL_MS = 60_000L
 
         private val _activeTransfers = MutableStateFlow<Map<Int, TransferInfo>>(emptyMap())
         val activeTransfersFlow: StateFlow<Map<Int, TransferInfo>> = _activeTransfers
@@ -68,6 +71,7 @@ class ShareServer(private val context: Context) {
     private var serverThread: Thread? = null
     private val transferCounter = AtomicInteger(0)
     private val activeConnections = AtomicInteger(0)
+    private val openConnections = AtomicInteger(0)
     private val transfers = ConcurrentHashMap<Int, TransferInfo>()
 
     @Volatile private var code: String = ShareAuth.newCode()
@@ -110,6 +114,11 @@ class ShareServer(private val context: Context) {
                 while (!Thread.currentThread().isInterrupted) {
                     try {
                         val socket = serverSocket?.accept() ?: break
+                        // Each connection gets a thread, so there is a ceiling on how many are open
+                        if (openConnections.get() >= MAX_OPEN_CONNECTIONS) {
+                            try { socket.close() } catch (_: Exception) {}
+                            continue
+                        }
                         handleConnection(socket)
                     } catch (e: Exception) {
                         if (!Thread.currentThread().isInterrupted) {
@@ -145,6 +154,7 @@ class ShareServer(private val context: Context) {
     }
 
     private fun handleConnection(socket: Socket) {
+        openConnections.incrementAndGet()
         Thread {
             try {
                 socket.soTimeout = 30_000
@@ -229,6 +239,7 @@ class ShareServer(private val context: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "Connection error: ${e.message}")
             } finally {
+                openConnections.decrementAndGet()
                 try { socket.close() } catch (_: Exception) {}
             }
         }.also { it.isDaemon = true; it.start() }
@@ -458,6 +469,23 @@ class ShareServer(private val context: Context) {
             }
             out.write(header.toByteArray())
 
+            // A socket write has no timeout of its own. This closes the connection
+            // if the receiver stops taking data, so it can't hold a slot for ever.
+            val progress = java.util.concurrent.atomic.AtomicLong(0)
+            val stallCheck = java.util.Timer("share-stall", true)
+            stallCheck.schedule(object : java.util.TimerTask() {
+                var last = -1L
+                override fun run() {
+                    val now = progress.get()
+                    if (now == last) {
+                        Log.w(TAG, "Receiver stalled on $normalized, closing")
+                        try { socket.close() } catch (_: Exception) {}
+                        cancel()
+                    }
+                    last = now
+                }
+            }, STALL_MS, STALL_MS)
+            try {
             file.inputStream().use { input ->
                 val buffer = ByteArray(65536)
                 var totalSent = 0L
@@ -465,12 +493,16 @@ class ShareServer(private val context: Context) {
                 while (input.read(buffer).also { read = it } != -1) {
                     out.write(buffer, 0, read)
                     totalSent += read
+                    progress.set(totalSent)
                     // Update progress periodically
                     if (totalSent % (1024 * 1024) < 65536) {
                         transfers[transferId] = transfers[transferId]!!.copy(bytesServed = totalSent)
                         updateTransferFlow()
                     }
                 }
+            }
+            } finally {
+                stallCheck.cancel()
             }
             out.flush()
             _completedTransfers.value++
