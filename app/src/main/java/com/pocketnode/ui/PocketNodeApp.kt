@@ -491,27 +491,6 @@ fun PocketNodeApp(
                     }
                 )
             }
-            composable("node_connect") {
-                NodeConnectionScreen(
-                    onBack = { navController.popBackStack() },
-                    onConnected = { host, port, user, pass ->
-                        navController.navigate("snapshot_progress/$host/$port/$user/$pass")
-                    }
-                )
-            }
-            composable("snapshot_progress/{host}/{port}/{user}/{pass}") { backStackEntry ->
-                val args = backStackEntry.arguments!!
-                SnapshotProgressScreen(
-                    host = args.getString("host") ?: "",
-                    port = args.getString("port")?.toIntOrNull() ?: 8332,
-                    rpcUser = args.getString("user") ?: "",
-                    rpcPassword = args.getString("pass") ?: "",
-                    onBack = { navController.popBackStack() },
-                    onComplete = {
-                        navController.popBackStack("status", inclusive = false)
-                    }
-                )
-            }
         }
         } // BoxWithConstraints
     }

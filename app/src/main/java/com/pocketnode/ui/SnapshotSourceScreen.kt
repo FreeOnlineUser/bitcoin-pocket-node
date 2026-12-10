@@ -168,7 +168,6 @@ fun SnapshotSourceScreen(
         )
     }
 
-    // Node IP dialog removed — now uses dedicated NodeConnectionScreen
 }
 
 @Composable
