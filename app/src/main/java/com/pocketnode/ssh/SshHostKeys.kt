@@ -66,6 +66,9 @@ object SshHostKeys {
         override fun check(host: String?, key: ByteArray?): Int {
             val result = inner.check(host, key)
             if (result == HostKeyRepository.NOT_INCLUDED && host != null && key != null) {
+                // JSch only compares keys of the same type, so a known host offering
+                // another type looks new. Any saved key for the host makes it a change.
+                if (inner.getHostKey(host, null).isNotEmpty()) return HostKeyRepository.CHANGED
                 inner.add(HostKey(host, key), null as UserInfo?)
                 return HostKeyRepository.OK
             }
