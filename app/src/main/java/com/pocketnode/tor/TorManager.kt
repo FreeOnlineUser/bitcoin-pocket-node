@@ -60,8 +60,10 @@ class TorManager private constructor(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     // Tor state/cache directories (persistent, survives app restarts)
-    private val stateDir: String = File(context.filesDir, "tor_state").apply { mkdirs() }.absolutePath
-    private val cacheDir: String = File(context.cacheDir, "tor_cache").apply { mkdirs() }.absolutePath
+    // Read each time: TorState can move on to fresh folders when the saved state goes bad
+    private val appContext = context.applicationContext
+    private val stateDir: String get() = TorState.dirs(appContext).first
+    private val cacheDir: String get() = TorState.dirs(appContext).second
 
     init {
         enabledFlow.value = prefs.getBoolean(KEY_TOR_ENABLED, false)

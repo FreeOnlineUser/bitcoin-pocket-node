@@ -439,8 +439,7 @@ private fun testTowerConnection(context: android.content.Context): String {
 
     // Try Tor first if we have an onion address
     if (towerOnion != null && towerOnion.endsWith(".onion")) {
-        val torStateDir = java.io.File(context.filesDir, "tor_state").apply { mkdirs() }.absolutePath
-        val torCacheDir = java.io.File(context.cacheDir, "tor_cache").apply { mkdirs() }.absolutePath
+        val (torStateDir, torCacheDir) = com.pocketnode.tor.TorState.dirs(context)
 
         val result = native.wtclient_test_connection_tor(
             "$towerOnion:$towerPort",

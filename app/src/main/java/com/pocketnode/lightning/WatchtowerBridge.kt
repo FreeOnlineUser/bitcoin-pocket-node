@@ -356,23 +356,25 @@ class WatchtowerBridge(private val context: Context) {
 
         // Legacy: embedded Arti per-connection (when SOCKS proxy not running)
         Log.i(TAG, "Attempting legacy Tor connection to $onionHost:$port")
-        val torStateDir = java.io.File(context.filesDir, "tor_state").apply { mkdirs() }.absolutePath
-        val torCacheDir = java.io.File(context.cacheDir, "tor_cache").apply { mkdirs() }.absolutePath
+        fun attempt(): Int {
+            val (torStateDir, torCacheDir) = com.pocketnode.tor.TorState.dirs(context)
+            return native.wtclient_connect_tor(
+                "$onionHost:$port", towerPubKey, clientKey, 1024, sweepFeeRate, torStateDir, torCacheDir)
+        }
 
-        val result = native.wtclient_connect_tor(
-            "$onionHost:$port",
-            towerPubKey,
-            clientKey,
-            1024,
-            sweepFeeRate,
-            torStateDir,
-            torCacheDir
-        )
+        var result = attempt()
+        if (result != 0 && com.pocketnode.tor.TorState.reset(context)) {
+            // Saved Tor state can stop every circuit from being built (see TorState).
+            // One retry from empty folders; a cold start takes up to a minute or two.
+            Log.w(TAG, "Tor connection failed with the saved Tor state; retrying from a clean one")
+            result = attempt()
+        }
 
         if (result == 0) {
             Log.i(TAG, "Connected to LND tower via legacy Tor (fee rate: $sweepFeeRate sat/kw)")
             return true
         }
+
         Log.w(TAG, "Tor connection failed, will try SSH fallback")
         return false
     }
