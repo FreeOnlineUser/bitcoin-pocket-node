@@ -295,7 +295,8 @@ class BlockFilterManager(private val context: Context) {
 
             val destDir = "/home/pocketnode/snapshots"
             val archivePath = "$destDir/$FILTER_ARCHIVE"
-            val tarCmd = "mkdir -p '$destDir' && cd '$bitcoinDir' && tar cf '$archivePath' '$FILTER_DIR/' 2>&1 && chown pocketnode:pocketnode '$archivePath' 2>/dev/null; chmod 644 '$archivePath' 2>/dev/null; ls -l '$archivePath'"
+            val tarCmd = com.pocketnode.ssh.ShellSafe.preparePublishDir(archivePath) +
+                "; cd '$bitcoinDir' && tar cf '$archivePath' '$FILTER_DIR/' 2>&1 && chown root:root '$archivePath' 2>/dev/null; chmod 644 '$archivePath' 2>/dev/null; ls -l '$archivePath'"
             SshUtils.execSudo(session, sshPassword, tarCmd, timeoutMs = 600_000)
 
             // --- Step 4: Restart donor node immediately ---

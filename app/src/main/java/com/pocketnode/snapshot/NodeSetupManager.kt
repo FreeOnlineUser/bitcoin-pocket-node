@@ -185,8 +185,11 @@ class NodeSetupManager(private val context: Context) {
 
             // Set password
             log("Setting SFTP password...")
-            val chpasswdResult = execSudo(session, sshPassword,
-                "echo '$SFTP_USERNAME:$sftpPassword' | chpasswd")
+            // The new password goes in on stdin, never in the command line
+            // where other users on the node could read it from the process list
+            // (tail keeps only the last line: sudo may or may not have consumed its own password line)
+            val chpasswdResult = execSudo(session, sshPassword, "tail -n 1 | chpasswd",
+                stdin = "$SFTP_USERNAME:$sftpPassword\n")
             if (chpasswdResult.contains("error", ignoreCase = true) ||
                 chpasswdResult.contains("failed", ignoreCase = true)) {
                 return@withContext SetupResult(false, error = "Failed to set password: $chpasswdResult", log = log.toString())
@@ -198,7 +201,10 @@ class NodeSetupManager(private val context: Context) {
             execSudo(session, sshPassword, "mkdir -p /home/$SFTP_USERNAME/snapshots")
             execSudo(session, sshPassword, "chown root:root /home/$SFTP_USERNAME")
             execSudo(session, sshPassword, "chmod 755 /home/$SFTP_USERNAME")
-            execSudo(session, sshPassword, "chown $SFTP_USERNAME:$SFTP_USERNAME /home/$SFTP_USERNAME/snapshots")
+            // Root owns the folder, so the snapshot account can read what is
+            // published there but can't plant a link for a root command to follow
+            execSudo(session, sshPassword, "chown -R root:root /home/$SFTP_USERNAME/snapshots")
+            execSudo(session, sshPassword, "chmod 755 /home/$SFTP_USERNAME/snapshots")
             log("Directories ready.")
 
             // Add SFTP config if not already present
@@ -228,9 +234,9 @@ class NodeSetupManager(private val context: Context) {
             log(if (isDocker) "Docker-based node detected." else "Native node detected.")
 
             // Find bitcoin data dir
-            val bitcoinDataDir = execSudo(session, sshPassword,
-                "find / -name 'chainstate' -path '*/bitcoin/*' -type d 2>/dev/null | head -1 | xargs dirname 2>/dev/null")
-                .trim().lines().lastOrNull()?.trim() ?: ""
+            val bitcoinDataDir = com.pocketnode.ssh.ShellSafe.path(
+                execSudo(session, sshPassword, com.pocketnode.ssh.ShellSafe.FIND_DATADIR)
+                    .trim().lines().lastOrNull())
 
             if (bitcoinDataDir.isNotEmpty()) {
                 log("Bitcoin data: $bitcoinDataDir")
@@ -248,9 +254,10 @@ COPIED=0
 for f in "\${'$'}DATADIR"/utxo-*.dat; do
     [ -f "\${'$'}f" ] || continue
     BASENAME=\${'$'}(basename "\${'$'}f")
+    unlink "\${'$'}DEST/\${'$'}BASENAME" 2>/dev/null
     cp "\${'$'}f" "\${'$'}DEST/\${'$'}BASENAME"
-    chown $SFTP_USERNAME:$SFTP_USERNAME "\${'$'}DEST/\${'$'}BASENAME"
-    chmod 600 "\${'$'}DEST/\${'$'}BASENAME"
+    chown root:root "\${'$'}DEST/\${'$'}BASENAME"
+    chmod 644 "\${'$'}DEST/\${'$'}BASENAME"
     COPIED=\${'$'}((COPIED + 1))
     echo "Copied: \${'$'}BASENAME (\${'$'}(du -h "\${'$'}DEST/\${'$'}BASENAME" | cut -f1))"
 done
@@ -309,15 +316,15 @@ SCRIPT
         }
     }
 
-    private fun execSudo(session: Session, sudoPass: String, command: String): String {
+    private fun execSudo(session: Session, sudoPass: String, command: String, stdin: String = ""): String {
         val channel = session.openChannel("exec") as ChannelExec
         val escaped = command.replace("'", "'\\''")
         channel.setCommand("sudo -S bash -c '$escaped' 2>&1")
         channel.setErrStream(System.err)
-        val output = ByteArrayOutputStream()
+        val output = com.pocketnode.ssh.ShellSafe.CappedOutput()
         channel.outputStream = output
         // Pipe password via stdin instead of echo to avoid shell injection
-        channel.setInputStream((sudoPass + "\n").toByteArray().inputStream())
+        channel.setInputStream((sudoPass + "\n" + stdin).toByteArray().inputStream())
         channel.connect(30_000)
 
         // Wait for completion

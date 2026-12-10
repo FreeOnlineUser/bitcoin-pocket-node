@@ -275,11 +275,11 @@ class ChainstateManager private constructor(private val context: Context) {
                 }
                 // xor.dat and fee_estimates.dat may or may not exist
                 val tarCmd = buildString {
-                    append("mkdir -p $destDir && cd $bitcoinDataDir && ")
+                    append(com.pocketnode.ssh.ShellSafe.preparePublishDir(archivePath)).append("; cd '$bitcoinDataDir' && ")
                     append("tar cf $archivePath ${tarComponents.joinToString(" ")} ")
                     // Include xor.dat and fee_estimates.dat if they exist (non-fatal if missing)
                     append("$xorFile fee_estimates.dat 2>/dev/null; ")
-                    append("chown $SFTP_USERNAME:$SFTP_USERNAME $archivePath 2>/dev/null; ")
+                    append("chown root:root $archivePath 2>/dev/null; ")
                     append("chmod 644 $archivePath 2>/dev/null; ")
                     append("ls -lh $archivePath")
                 }

@@ -28,7 +28,7 @@ object SshUtils {
         val channel = session.openChannel("exec") as ChannelExec
         val escaped = command.replace("'", "'\\''")
         channel.setCommand("sudo -S bash -c '$escaped' 2>&1")
-        val output = ByteArrayOutputStream()
+        val output = ShellSafe.CappedOutput()
         channel.outputStream = output
         channel.setInputStream((sudoPass + "\n").toByteArray().inputStream())
         channel.connect(30_000)
@@ -45,7 +45,7 @@ object SshUtils {
     fun exec(session: Session, command: String, timeoutMs: Long = 30_000): String {
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(command)
-        val output = ByteArrayOutputStream()
+        val output = ShellSafe.CappedOutput()
         channel.outputStream = output
         channel.connect(15_000)
         val start = System.currentTimeMillis()
@@ -61,7 +61,11 @@ object SshUtils {
      * Find the Bitcoin data directory on a remote node.
      * Handles Docker (Umbrel, Start9) and native installs.
      */
-    fun findBitcoinDataDir(session: Session, sshPassword: String): String {
+    fun findBitcoinDataDir(session: Session, sshPassword: String): String =
+        // The result is put into root commands, so it must be a plain path
+        ShellSafe.path(findBitcoinDataDirRaw(session, sshPassword))
+
+    private fun findBitcoinDataDirRaw(session: Session, sshPassword: String): String {
         val isDocker = execSudo(session, sshPassword,
             "docker ps 2>/dev/null | grep -qi bitcoin && echo 'DOCKER' || echo 'NATIVE'")
             .trim().lines().lastOrNull()?.trim() == "DOCKER"
@@ -93,7 +97,7 @@ object SshUtils {
         val result = execSudo(session, sshPassword,
             "docker ps --format '{{.Names}}' 2>/dev/null | grep -i bitcoin | grep -vi 'proxy\\|tor\\|i2p\\|lnd\\|cln' | head -1")
             .trim().lines().lastOrNull()?.trim()
-        return if (result.isNullOrEmpty()) null else result
+        return ShellSafe.name(result)
     }
 
     /**
@@ -225,7 +229,7 @@ object SshUtils {
 
     private fun findBySearch(session: Session, sshPassword: String): String {
         return execSudo(session, sshPassword,
-            "find / -name 'chainstate' -path '*/bitcoin/*' -type d 2>/dev/null | head -1 | xargs dirname 2>/dev/null")
+            ShellSafe.FIND_DATADIR)
             .trim().lines().lastOrNull()?.trim() ?: ""
     }
 }
