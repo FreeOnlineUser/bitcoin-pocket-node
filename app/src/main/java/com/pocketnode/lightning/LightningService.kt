@@ -511,6 +511,20 @@ class LightningService(private val context: Context) {
                     "${f.name}${if (f.isDirectory) "/ (${f.listFiles()?.size ?: 0} files)" else " (${f.length()}b)"}"
                 } ?: emptyList()
                 Log.i(TAG, "Backup dir contents: $files")
+                // Earlier versions copied the monitor backups to the public Downloads folder
+                // on every start. Remove those copies; the originals stay in backupDir.
+                try {
+                    val downloads = android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS)
+                    File(backupDir, "monitors").listFiles()?.forEach { original ->
+                        val copy = File(downloads, original.name)
+                        if (original.isFile && copy.isFile && copy.delete()) {
+                            Log.i(TAG, "Removed a monitor copy from Downloads")
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not check Downloads for monitor copies: ${e.message}")
+                }
             } else {
                 Log.i(TAG, "No backup directory found")
             }
