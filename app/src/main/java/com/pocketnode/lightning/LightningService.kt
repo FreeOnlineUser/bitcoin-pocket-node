@@ -387,24 +387,6 @@ class LightningService(private val context: Context) {
                 }
             }
 
-            // --- One-time recovery: delete corrupt SQLite from failed auto-restore ---
-            val corruptRecoveryPrefs = context.getSharedPreferences("pocketnode_prefs", Context.MODE_PRIVATE)
-            val resetVersion = corruptRecoveryPrefs.getInt("sqlite_reset_version", 0)
-            if (resetVersion < 2) {
-                corruptRecoveryPrefs.edit()
-                    .putBoolean("needs_sqlite_reset", true)
-                    .putInt("sqlite_reset_version", 2)
-                    .apply()
-            }
-            if (corruptRecoveryPrefs.getBoolean("needs_sqlite_reset", false)) {
-                val dbFile = File(storageDir, "ldk_node_data.sqlite")
-                val walFile = File(storageDir, "ldk_node_data.sqlite-wal")
-                val shmFile = File(storageDir, "ldk_node_data.sqlite-shm")
-                dbFile.delete(); walFile.delete(); shmFile.delete()
-                corruptRecoveryPrefs.edit().putBoolean("needs_sqlite_reset", false).apply()
-                Log.w(TAG, "Deleted corrupt SQLite for fresh LDK start")
-            }
-
             // Force WAL checkpoint before build to ensure all pending writes are flushed.
             // Prevents stale channel_manager reads after unexpected process termination.
             try {
@@ -529,21 +511,6 @@ class LightningService(private val context: Context) {
                     "${f.name}${if (f.isDirectory) "/ (${f.listFiles()?.size ?: 0} files)" else " (${f.length()}b)"}"
                 } ?: emptyList()
                 Log.i(TAG, "Backup dir contents: $files")
-                // Dump monitors_meta.json and copy monitor binary to Download
-                val metaFile = File(backupDir, "monitors_meta.json")
-                if (metaFile.exists()) {
-                    Log.i(TAG, "monitors_meta.json: ${metaFile.readText()}")
-                }
-                val backupMonitorDir = File(backupDir, "monitors")
-                if (backupMonitorDir.exists()) {
-                    val downloadDir = android.os.Environment.getExternalStoragePublicDirectory(
-                        android.os.Environment.DIRECTORY_DOWNLOADS)
-                    backupMonitorDir.listFiles()?.forEach { f ->
-                        val dest = File(downloadDir, f.name)
-                        f.copyTo(dest, overwrite = true)
-                        Log.i(TAG, "Copied monitor ${f.name} (${f.length()}b) to Download")
-                    }
-                }
             } else {
                 Log.i(TAG, "No backup directory found")
             }
@@ -567,7 +534,11 @@ class LightningService(private val context: Context) {
             val wtAll = wtDiagPrefs.all
             Log.i(TAG, "Watchtower prefs (${wtAll.size} entries):")
             for ((k, v) in wtAll) {
-                val display = if (k.contains("pubkey") || k.contains("onion")) "${v.toString().take(20)}..." else v.toString()
+                val display = when {
+                    k.contains("pass", ignoreCase = true) || k.contains("key", ignoreCase = true) -> "(set)"
+                    k.contains("pubkey") || k.contains("onion") -> "${v.toString().take(20)}..."
+                    else -> v.toString()
+                }
                 Log.i(TAG, "  wt_pref: $k = $display")
             }
 
