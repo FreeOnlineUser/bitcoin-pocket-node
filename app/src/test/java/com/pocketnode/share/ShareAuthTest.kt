@@ -77,4 +77,14 @@ class ShareAuthTest {
             shared
         )
     }
+
+    @Test
+    fun readCappedStopsAtTheLimit() {
+        val small = ByteArray(1000) { 1 }
+        org.junit.Assert.assertArrayEquals(small, ShareAuth.readCapped(small.inputStream(), 1000))
+        try {
+            ShareAuth.readCapped(ByteArray(1001).inputStream(), 1000)
+            throw AssertionError("read past the limit")
+        } catch (_: java.io.IOException) {}
+    }
 }

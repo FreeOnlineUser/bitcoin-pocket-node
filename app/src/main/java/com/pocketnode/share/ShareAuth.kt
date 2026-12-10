@@ -53,6 +53,22 @@ object ShareAuth {
         return MessageDigest.isEqual(expected, macHex.trim().lowercase().toByteArray(Charsets.US_ASCII))
     }
 
+    /**
+     * Read a whole response, refusing one longer than [max]. The length a server
+     * declares is not trusted, so the bytes are counted as they arrive.
+     */
+    fun readCapped(input: InputStream, max: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (out.size() + n > max) throw java.io.IOException("response larger than $max bytes")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     fun sha256(file: File): String = file.inputStream().use { sha256(it) }
 
     fun sha256(input: InputStream): String {

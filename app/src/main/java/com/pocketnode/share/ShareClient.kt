@@ -40,12 +40,25 @@ class ShareClient(private val context: Context) {
         /** How long the sender may take to hash its files before the manifest arrives. */
         private const val MANIFEST_READ_TIMEOUT_MS = 31 * 60_000
 
+        /** A full node's file list is about 300 KB. */
+        private const val MAX_SIGNED_BODY = 8 * 1024 * 1024
+        private const val MAX_INFO_BODY = 64 * 1024
+        /** No single chainstate, block or filter file is near this size. */
+        private const val MAX_FILE_BYTES = 1L shl 30
+        private const val MAX_TOTAL_BYTES = 80L shl 30
+        private const val MAX_FILES = 20_000
+
         /**
          * Read a response body signed with the share code. Returns null and says why
          * through [onError] if the signature is missing or wrong.
          */
         internal fun readSigned(conn: HttpURLConnection, code: String, onError: (String) -> Unit): ByteArray? {
-            val body = conn.inputStream.use { it.readBytes() }
+            val body = try {
+                conn.inputStream.use { ShareAuth.readCapped(it, MAX_SIGNED_BODY) }
+            } catch (e: java.io.IOException) {
+                onError("Error: the sender's reply was too large")
+                return null
+            }
             val mac = conn.getHeaderField(ShareAuth.MAC_HEADER)
             if (mac == null) {
                 onError("Error: the other phone runs an older Pocket Node. Update it to share safely.")
@@ -91,7 +104,7 @@ class ShareClient(private val context: Context) {
             conn.readTimeout = if (host.endsWith(".onion")) 30_000 else 5_000
             if (conn.responseCode != 200) return@withContext null
 
-            val json = JSONObject(conn.inputStream.bufferedReader().readText())
+            val json = JSONObject(String(conn.inputStream.use { ShareAuth.readCapped(it, MAX_INFO_BODY) }, Charsets.UTF_8))
             ShareInfo(
                 version = json.getString("version"),
                 chainHeight = json.getInt("chainHeight"),
@@ -169,7 +182,10 @@ class ShareClient(private val context: Context) {
             manifestConn.connectTimeout = 10_000
             manifestConn.readTimeout = MANIFEST_READ_TIMEOUT_MS
             if (manifestConn.responseCode != 200) {
-                val error = (manifestConn.errorStream ?: manifestConn.inputStream).bufferedReader().readText()
+                val error = try {
+                    String((manifestConn.errorStream ?: manifestConn.inputStream)
+                        .use { ShareAuth.readCapped(it, 2048) }, Charsets.UTF_8).take(200)
+                } catch (_: Exception) { "the sender is not ready" }
                 _state.value = _state.value.copy(phase = "Error: $error")
                 return@withContext false
             }
@@ -183,6 +199,10 @@ class ShareClient(private val context: Context) {
             // Filter out block filters if not wanted
             data class FileEntry(val path: String, val size: Long, val lastModified: Long, val sha256: String)
             val downloadList = mutableListOf<FileEntry>()
+            if (files.length() > MAX_FILES) {
+                _state.value = DownloadState(phase = "Error: the sender's file list is too long")
+                return@withContext false
+            }
             for (i in 0 until files.length()) {
                 val file = files.getJSONObject(i)
                 val path = file.getString("path")
@@ -200,10 +220,21 @@ class ShareClient(private val context: Context) {
                     _state.value = DownloadState(phase = "Error: the sender's file list is incomplete")
                     return@withContext false
                 }
+                if (size < 0 || size > MAX_FILE_BYTES) {
+                    Log.e(TAG, "Manifest entry with an impossible size: $path ($size)")
+                    _state.value = DownloadState(phase = "Error: the sender's file list is not valid")
+                    return@withContext false
+                }
                 downloadList.add(FileEntry(path, size, modified, sha256))
             }
 
             val filteredTotal = downloadList.sumOf { it.size }
+            // Checked before anything local is deleted: an empty or oversized list
+            // would otherwise wipe the chainstate and leave nothing in its place
+            if (downloadList.none { it.path.startsWith("chainstate/") } || filteredTotal > MAX_TOTAL_BYTES) {
+                _state.value = DownloadState(phase = "Error: the sender's file list is not valid")
+                return@withContext false
+            }
             var bytesDownloaded = 0L
 
             // Announce session to sender for progress tracking
@@ -296,6 +327,8 @@ class ShareClient(private val context: Context) {
                                     targetFile.delete()
                                     return@withContext false
                                 }
+                                // The signed list fixes the size; more than that is not the file
+                                if (fileDownloaded + read > size) throw java.io.IOException("$path is longer than the sender listed")
                                 output.write(buffer, 0, read)
                                 fileDownloaded += read
                                 bytesDownloaded += read
