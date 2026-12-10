@@ -97,6 +97,10 @@ class RpcRelay(
         }
     }
 
+    private val MAX_HEAD_BYTES = 64 * 1024
+    private val MAX_REQUEST_BYTES = 1L * 1024 * 1024
+    private val MAX_RESPONSE_BYTES = 64L * 1024 * 1024
+
     private class Message(val raw: ByteArray, val body: ByteArray, val closeAfter: Boolean)
 
     /**
@@ -110,6 +114,7 @@ class RpcRelay(
         while (matched < 4) {
             val b = input.read()
             if (b < 0) return null
+            if (head.size() >= MAX_HEAD_BYTES) throw java.io.IOException("HTTP head too large")
             head.write(b)
             matched = when {
                 (matched == 0 || matched == 2) && b == '\r'.code -> matched + 1
@@ -137,6 +142,10 @@ class RpcRelay(
                 body = readChunked(input, raw)
             }
             length != null -> {
+                // Requests come from any local app that finds this port; LDK's are a few
+                // hundred bytes. Responses come from our own bitcoind (a block is a few MB).
+                val max = if (isResponse) MAX_RESPONSE_BYTES else MAX_REQUEST_BYTES
+                if (length < 0 || length > max) throw java.io.IOException("HTTP body of $length bytes refused")
                 body = readExactly(input, length.toInt())
                 raw.write(body)
             }

@@ -25,6 +25,10 @@ class SnapshotDownloader(private val context: Context) {
     companion object {
         private const val TAG = "SnapshotDownloader"
         private const val BUFFER_SIZE = 256 * 1024 // 256 KB buffer for LAN speed
+        /** A UTXO snapshot is about 10 GB; this is the ceiling when the server gives no length. */
+        private const val MAX_SNAPSHOT_BYTES = 20L * 1024 * 1024 * 1024
+        private const val MIN_FREE_BYTES = 1L * 1024 * 1024 * 1024
+        private const val FREE_CHECK_EVERY = 64L * 1024 * 1024
     }
 
     data class DownloadProgress(
@@ -157,6 +161,13 @@ class SnapshotDownloader(private val context: Context) {
                     val read = inputStream.read(buffer)
                     if (read == -1) break
 
+                    // The server's word on length is not a limit, so the bytes are counted
+                    val limit = if (contentLength > 0) contentLength else MAX_SNAPSHOT_BYTES
+                    if (totalRead + read > limit) throw java.io.IOException("The download is larger than expected")
+                    if ((totalRead / FREE_CHECK_EVERY) != ((totalRead + read) / FREE_CHECK_EVERY) &&
+                        destFile.parentFile!!.usableSpace < MIN_FREE_BYTES) {
+                        throw java.io.IOException("Not enough free storage to finish the download")
+                    }
                     raf.write(buffer, 0, read)
                     totalRead += read
 
@@ -294,6 +305,8 @@ class SnapshotDownloader(private val context: Context) {
                     val read = inputStream.read(buffer)
                     if (read == -1) break
 
+                    // The node said how big the file is; more than that is not the file
+                    if (totalRead + read > totalBytes) throw java.io.IOException("The download is larger than expected")
                     raf.write(buffer, 0, read)
                     totalRead += read
 

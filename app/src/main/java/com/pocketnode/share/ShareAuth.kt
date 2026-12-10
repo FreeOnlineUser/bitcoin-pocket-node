@@ -88,12 +88,20 @@ object ShareAuth {
      */
     data class Target(val host: String, val port: Int, val code: String?)
 
+    private val HOST = Regex("^[A-Za-z0-9]([A-Za-z0-9.-]{0,253}[A-Za-z0-9])?$")
+
+    /** True for a plain host name or IPv4 address: nothing that could change the URL it is put into. */
+    fun validHost(host: String): Boolean = HOST.matches(host)
+
+    private fun target(host: String, port: Int, code: String?): Target? =
+        if (validHost(host) && port in 1..65535) Target(host, port, code) else null
+
     fun parseQr(data: String, defaultPort: Int): Target? {
         val s = data.trim()
         try {
             val json = org.json.JSONObject(s)
             val host = json.getString("host")
-            return Target(host, json.optInt("port", defaultPort), normalizeCode(json.optString("key", "")))
+            return target(host, json.optInt("port", defaultPort), normalizeCode(json.optString("key", "")))
         } catch (_: Exception) {}
         if (s.startsWith("http://") || s.startsWith("https://")) {
             return try {
@@ -103,12 +111,12 @@ object ShareAuth {
                     ?.split("&")
                     ?.firstOrNull { it.startsWith("k=") }
                     ?.removePrefix("k=")
-                Target(host, if (uri.port > 0) uri.port else defaultPort, normalizeCode(code))
+                target(host, if (uri.port > 0) uri.port else defaultPort, normalizeCode(code))
             } catch (_: Exception) { null }
         }
         val parts = s.split(":")
         if (parts.size >= 2 && parts[0].isNotBlank()) {
-            return Target(parts[0], parts[1].toIntOrNull() ?: defaultPort, null)
+            return target(parts[0], parts[1].toIntOrNull() ?: defaultPort, null)
         }
         return null
     }

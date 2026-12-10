@@ -87,4 +87,16 @@ class ShareAuthTest {
             throw AssertionError("read past the limit")
         } catch (_: java.io.IOException) {}
     }
+
+    @Test
+    fun hostsThatWouldChangeTheUrlAreRefused() {
+        for (ok in listOf("10.0.1.29", "umbrel.local", "abcdefghijklmnop234567abcdefghijklmnop234567abcdefghijkl.onion")) {
+            org.junit.Assert.assertTrue(ok, ShareAuth.validHost(ok))
+        }
+        for (bad in listOf("", "10.0.1.29/x", "evil.example/#", "a@b", "a:1@b", "host name", "a?b", "-a", "a.", "[::1]")) {
+            org.junit.Assert.assertFalse(bad, ShareAuth.validHost(bad))
+        }
+        org.junit.Assert.assertNull(ShareAuth.parseQr("{\"host\":\"evil.example/x?\",\"port\":8432}", 8432))
+        org.junit.Assert.assertNull(ShareAuth.parseQr("10.0.1.29:99999", 8432)?.takeIf { it.port == 99999 })
+    }
 }

@@ -98,6 +98,8 @@ class ShareClient(private val context: Context) {
      * Fetch server info. Returns null on error.
      */
     suspend fun getInfo(host: String, port: Int = ShareServer.PORT): ShareInfo? = withContext(Dispatchers.IO) {
+        // The host goes straight into a URL, so it must be nothing but a host
+        if (!ShareAuth.validHost(host)) return@withContext null
         try {
             val conn = com.pocketnode.tor.TorAwareHttp.openRouted("http://$host:$port/info")
             conn.connectTimeout = 5_000
@@ -123,6 +125,7 @@ class ShareClient(private val context: Context) {
      * Merges with local data (keeps the larger value if both exist).
      */
     suspend fun fetchPeerLimits(host: String, port: Int = ShareServer.PORT, code: String): Int = withContext(Dispatchers.IO) {
+        if (!ShareAuth.validHost(host)) return@withContext 0
         try {
             val conn = com.pocketnode.tor.TorAwareHttp.openRouted("http://$host:$port/peer-limits")
             conn.connectTimeout = 5_000
@@ -175,6 +178,10 @@ class ShareClient(private val context: Context) {
         includeFilters: Boolean = true
     ): Boolean = withContext(Dispatchers.IO) {
         try {
+            if (!ShareAuth.validHost(host)) {
+                _state.value = DownloadState(phase = "Error: that address is not valid")
+                return@withContext false
+            }
             _state.value = DownloadState(phase = "Waiting for the other phone to check its files...")
 
             // Get manifest (the sender hashes every file first, which can take a few minutes)

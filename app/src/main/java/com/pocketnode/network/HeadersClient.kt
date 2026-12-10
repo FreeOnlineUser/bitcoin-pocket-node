@@ -38,6 +38,7 @@ object HeadersClient {
     // answers again, so one connect usually settles the whole probe.
     @Volatile
     private var lastGoodPeer: Pair<String, Int>? = null
+    private var emptyAnswers = 0
 
     // Peers bitcoind was actually connected to at the end of the last full
     // burst — verified live, unlike addrman gossip (observed ~90% dead).
@@ -101,7 +102,19 @@ object HeadersClient {
             try {
                 val headers = fetchHeaders(host, port, locator, startHeight.toInt(), torActive)
                 val accepted = submitAll(rpc, headers)
-                lastGoodPeer = host to port
+                // Headers our node refused mean a bad peer, not a successful probe
+                if (headers.isNotEmpty() && accepted == 0) throw java.io.IOException("headers not accepted")
+                if (accepted > 0) {
+                    emptyAnswers = 0
+                    lastGoodPeer = host to port
+                } else if (++emptyAnswers >= 3) {
+                    // "Nothing new" three times running: ask someone else next time,
+                    // so one peer can't keep us behind by staying quiet
+                    emptyAnswers = 0
+                    lastGoodPeer = null
+                } else {
+                    lastGoodPeer = host to port
+                }
                 return@withContext ProbeResult(true, accepted, "$host:$port")
             } catch (e: Exception) {
                 lastError = "${e.javaClass.simpleName}: ${e.message}"
@@ -243,7 +256,9 @@ object HeadersClient {
 
             while (collected.size < MAX_HEADERS_PER_PROBE) {
                 session.send("getheaders", getHeadersPayload(currentLocator))
-                val batch = session.await("headers")?.second?.let { parseHeaders(it) } ?: break
+                val reply = session.await("headers")
+                    ?: if (collected.isEmpty()) throw java.io.IOException("no headers reply") else break
+                val batch = parseHeaders(reply.second)
                 if (batch.isEmpty()) break
                 collected.addAll(batch)
                 if (batch.size < 2000) break
