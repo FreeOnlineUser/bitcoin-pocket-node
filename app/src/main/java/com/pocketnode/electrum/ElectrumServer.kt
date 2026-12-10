@@ -35,6 +35,10 @@ class ElectrumServer(
         private const val TAG = "ElectrumServer"
         const val PROTOCOL_VERSION = "1.4"
         const val SERVER_VERSION = "PocketNode Electrum 0.1"
+        /** A batch from a large wallet is tens of KB; this is far above that. */
+        private const val MAX_REQUEST_CHARS = 1024 * 1024
+        private const val MAX_SUBSCRIPTIONS = 20_000
+        private val SCRIPTHASH = Regex("^[0-9a-fA-F]{64}$")
     }
 
     private var serverSocket: ServerSocket? = null
@@ -102,6 +106,18 @@ class ElectrumServer(
      * Handles a single Electrum client connection.
      * Protocol: newline-delimited JSON-RPC over TCP.
      */
+    /** One request line, or null at end of stream or when it is longer than any wallet sends. */
+    private fun readRequestLine(reader: BufferedReader): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val c = reader.read()
+            if (c < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (c == '\n'.code) return sb.toString()
+            if (sb.length >= MAX_REQUEST_CHARS) return null
+            sb.append(c.toChar())
+        }
+    }
+
     inner class ConnectionHandler(private val socket: Socket) : Runnable {
         private var writer: PrintWriter? = null
         private val subscribedScripthashes = mutableSetOf<String>()
@@ -116,7 +132,7 @@ class ElectrumServer(
 
                 var line: String?
                 while (socket.isConnected && running.get()) {
-                    line = reader.readLine() ?: break
+                    line = readRequestLine(reader) ?: break
                     if (line.isBlank()) continue
 
                     try {
@@ -207,6 +223,8 @@ class ElectrumServer(
 
                 "blockchain.scripthash.subscribe" -> {
                     val scripthash = params.getString(0)
+                    require(SCRIPTHASH.matches(scripthash)) { "bad scripthash" }
+                    require(subscribedScripthashes.size < MAX_SUBSCRIPTIONS) { "too many subscriptions" }
                     subscribedScripthashes.add(scripthash)
                     subscriptions.subscribeScripthash(scripthash)
                     methods.scripthashSubscribe(scripthash)

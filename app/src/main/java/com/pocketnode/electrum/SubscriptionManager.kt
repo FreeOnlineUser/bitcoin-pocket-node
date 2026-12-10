@@ -34,7 +34,8 @@ class SubscriptionManager(
     private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     fun subscribeScripthash(scripthash: String) {
-        subscribedScripthashes.add(scripthash)
+        // Nothing removes entries when a client leaves, so stop growing at a size no real wallet reaches
+        if (subscribedScripthashes.size < 100_000) subscribedScripthashes.add(scripthash)
     }
 
     /**

@@ -79,8 +79,10 @@ class ElectrumMethods(
 
     fun blockHeaders(startHeight: Int, count: Int, cpHeight: Int?): JSONObject = runBlocking {
         val tipHeight = getTipHeight()
+        // A negative count used to wrap the end height round to the tip
+        require(startHeight >= 0 && count >= 0) { "bad header range" }
         val actualCount = minOf(count, MAX_HEADERS)
-        val maxHeight = minOf(startHeight + actualCount - 1, tipHeight)
+        val maxHeight = minOf(startHeight.toLong() + actualCount - 1, tipHeight.toLong()).toInt()
 
         val headers = StringBuilder()
         var fetched = 0

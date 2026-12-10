@@ -171,11 +171,21 @@ class ShareServer(private val context: Context) {
 
                 // Handle POST endpoints
                 if (method == "POST" && path == "/start-session") {
+                    // The body is a one-field JSON object; anything bigger is not from our client
                     val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                    if (contentLength < 0 || contentLength > 4096) {
+                        sendResponse(socket, 413, "Payload Too Large", "Request too large")
+                        return@Thread
+                    }
                     val body = if (contentLength > 0) {
                         val buf = CharArray(contentLength)
-                        reader.read(buf, 0, contentLength)
-                        String(buf)
+                        var got = 0
+                        while (got < contentLength) {
+                            val n = reader.read(buf, got, contentLength - got)
+                            if (n <= 0) break
+                            got += n
+                        }
+                        String(buf, 0, got)
                     } else ""
                     try {
                         val json = org.json.JSONObject(body)
