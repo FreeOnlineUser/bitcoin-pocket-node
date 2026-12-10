@@ -45,4 +45,25 @@ class ArchivePathsTest {
         assertNull(ArchivePaths.blockFileNumber("blocks/xblk00001.dat.bak"))
         assertNull(ArchivePaths.blockFileNumber("blocks/rev00001.dat"))
     }
+
+    private fun m(name: String, dir: Boolean = false, link: Boolean = false) = Triple(name, dir, link)
+
+    @Test
+    fun aGoodArchivePassesTheCheck() {
+        assertNull(ArchivePaths.problemWith(sequenceOf(
+            m("chainstate/", dir = true), m("chainstate/CURRENT"), m("blocks/index/000003.ldb"),
+            m("blocks/blk05432.dat"), m("blocks/rev05432.dat"), m("blocks/xor.dat"), m("fee_estimates.dat"))))
+    }
+
+    @Test
+    fun badArchivesAreNamedBeforeAnythingIsUnpacked() {
+        val good = listOf(m("chainstate/CURRENT"), m("blocks/index/000003.ldb"))
+        org.junit.Assert.assertNotNull(ArchivePaths.problemWith((good + m("../lightning/keys_seed")).asSequence()))
+        org.junit.Assert.assertNotNull(ArchivePaths.problemWith((good + m("bitcoin.conf")).asSequence()))
+        org.junit.Assert.assertNotNull(ArchivePaths.problemWith((good + m("chainstate/x", link = true)).asSequence()))
+        org.junit.Assert.assertNotNull(ArchivePaths.problemWith((good + m("blocks/blk2147483647.dat")).asSequence()))
+        org.junit.Assert.assertNotNull(ArchivePaths.problemWith(sequenceOf(m("blocks/index/000003.ldb"))))
+        org.junit.Assert.assertNotNull(ArchivePaths.problemWith(sequenceOf(m("chainstate/CURRENT"))))
+        org.junit.Assert.assertNotNull(ArchivePaths.problemWith(emptySequence()))
+    }
 }

@@ -30,6 +30,32 @@ object ArchivePaths {
         return p
     }
 
+    /**
+     * Why an archive must not be unpacked, or null when it is fine. Takes each
+     * member as (name, isDirectory, isLink).
+     */
+    fun problemWith(members: Sequence<Triple<String, Boolean, Boolean>>): String? {
+        var chainstate = false
+        var blockIndex = false
+        var count = 0
+        for ((name, isDir, isLink) in members) {
+            if (++count > MAX_MEMBERS) return "it holds too many files"
+            val member = safeMember(name) ?: return "it holds an unexpected file (${name.take(60)})"
+            if (isLink) return "it holds a link (${name.take(60)})"
+            if (isDir) continue
+            if (member.startsWith("chainstate/")) chainstate = true
+            if (member.startsWith("blocks/index/")) blockIndex = true
+            if (member.startsWith("blocks/blk") && blockFileNumber(member) == null) {
+                return "it holds a block file with an impossible number (${name.take(60)})"
+            }
+        }
+        if (!chainstate) return "it has no chainstate"
+        if (!blockIndex) return "it has no block index"
+        return null
+    }
+
+    private const val MAX_MEMBERS = 100_000
+
     /** The number in blocks/blkNNNNN.dat, or null for other names and absurd numbers. */
     fun blockFileNumber(member: String): Int? {
         val n = BLOCK_FILE.find(member)?.groupValues?.get(1)?.toIntOrNull() ?: return null

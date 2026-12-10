@@ -412,6 +412,29 @@ class ChainstateManager private constructor(private val context: Context) {
                 delay(2000)
             }
 
+            // Read through the archive once before anything local is deleted: every
+            // member must be an expected file, and it must hold a chainstate and a
+            // block index. A bad archive then costs nothing but the download.
+            _state.value = _state.value.copy(progress = "Checking archive...")
+            val problem = try {
+                org.apache.commons.compress.archivers.tar.TarArchiveInputStream(
+                    java.io.BufferedInputStream(archiveFile.inputStream(), 256 * 1024)
+                ).use { tar ->
+                    val names = generateSequence { tar.nextTarEntry }
+                        .map { Triple(it.name, it.isDirectory, it.isSymbolicLink || it.isLink) }
+                    ArchivePaths.problemWith(names)
+                }
+            } catch (e: Exception) {
+                "it could not be read (${e.message})"
+            }
+            if (problem != null) {
+                Log.e(TAG, "Archive refused: $problem")
+                archiveFile.delete()
+                _state.value = _state.value.copy(step = Step.ERROR,
+                    error = "The archive from the node was refused: $problem. Your existing node data was not changed.")
+                return@withContext false
+            }
+
             // Clean ALL existing node data so the block index and chainstate are internally
             // consistent. Mixing old index entries with a new chainstate causes assertion failures.
             _state.value = _state.value.copy(progress = "Clearing old node data...")

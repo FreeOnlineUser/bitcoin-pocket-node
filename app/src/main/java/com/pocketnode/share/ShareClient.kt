@@ -139,24 +139,17 @@ class ShareClient(private val context: Context) {
             val prefs = context.getSharedPreferences("peer_channel_limits", Context.MODE_PRIVATE)
             val editor = prefs.edit()
             var merged = 0
-            json.keys().forEach { key ->
-                try {
-                    val value = json.get(key)
-                    when (value) {
-                        is Number -> {
-                            val remote = value.toLong()
-                            val local = prefs.getLong(key, -1L)
-                            if (remote > 0 && remote > local) {
-                                editor.putLong(key, remote)
-                                merged++
-                            }
-                        }
-                        is Boolean -> {
-                            editor.putBoolean(key, value)
-                            merged++
-                        }
-                    }
-                } catch (_: Exception) {}
+            // A sender's limits are hints from someone else. They only fill gaps:
+            // they never replace what this phone learned itself, a single value can't
+            // be absurd, and one share can't add an unbounded number of entries.
+            val accepted = PeerLimitsShare.importable(
+                json.keys().asSequence().associateWith { json.get(it) }, prefs.all.keys)
+            for ((key, value) in accepted) {
+                when (value) {
+                    is Long -> editor.putLong(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                }
+                merged++
             }
             editor.apply()
             Log.i(TAG, "Merged $merged peer limits from $host")

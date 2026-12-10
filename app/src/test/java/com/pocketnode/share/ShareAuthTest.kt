@@ -99,4 +99,19 @@ class ShareAuthTest {
         org.junit.Assert.assertNull(ShareAuth.parseQr("{\"host\":\"evil.example/x?\",\"port\":8432}", 8432))
         org.junit.Assert.assertNull(ShareAuth.parseQr("10.0.1.29:99999", 8432)?.takeIf { it.port == 99999 })
     }
+
+    @Test
+    fun importedPeerLimitsOnlyFillGapsWithSaneValues() {
+        val a = "02" + "a".repeat(64); val b = "03" + "b".repeat(64); val c = "02" + "c".repeat(64)
+        val got = PeerLimitsShare.importable(
+            mapOf(a to 400000L, "${a}_floor" to true, b to Long.MAX_VALUE, c to 20000L, "junk" to 5L, "${c}_ceiling" to true),
+            known = setOf(c))
+        org.junit.Assert.assertEquals(mapOf<String, Any>(a to 400000L, "${a}_floor" to true), got)
+    }
+
+    @Test
+    fun importedPeerLimitsAreBoundedInNumber() {
+        val many = (0 until 5000).associate { ("02" + "%064x".format(it)) to 20000L as Any? }
+        org.junit.Assert.assertEquals(PeerLimitsShare.MAX_IMPORTED, PeerLimitsShare.importable(many, emptySet()).size)
+    }
 }
