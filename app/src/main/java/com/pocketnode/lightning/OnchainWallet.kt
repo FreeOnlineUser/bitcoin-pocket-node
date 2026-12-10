@@ -91,7 +91,8 @@ class OnchainWallet(private val context: Context) {
                 put(JSONArray().apply { put("addr($address)") })
             }
             val result = rpc.callSync("scantxoutset", params, readTimeoutMs = 5_000)
-            val resultObj = result?.optJSONObject("result")
+            // callSync already hands back the "result" object
+            val resultObj = result?.takeIf { !it.optBoolean("_rpc_error", false) }
             if (resultObj != null) {
                 val totalAmount = resultObj.optDouble("total_amount", 0.0)
                 val unspents = resultObj.optJSONArray("unspents")

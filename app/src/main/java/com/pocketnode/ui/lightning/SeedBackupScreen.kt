@@ -40,7 +40,6 @@ fun SeedBackupScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
     var showSeed by remember { mutableStateOf(false) }
     var seedWords by remember { mutableStateOf<List<String>?>(null) }
     var showRestoreDialog by remember { mutableStateOf(false) }
@@ -50,6 +49,11 @@ fun SeedBackupScreen(
     var restoreSuccess by remember { mutableStateOf(false) }
     var createSuccess by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    // A copied seed doesn't outlive this screen
+    val copiedNow by rememberUpdatedState(copied)
+    DisposableEffect(Unit) {
+        onDispose { if (copiedNow) clearSeedClipboard(context) }
+    }
 
     Scaffold(
         topBar = {
@@ -210,21 +214,20 @@ fun SeedBackupScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 OutlinedButton(onClick = {
-                                    clipboardManager.setText(
-                                        AnnotatedString(words.joinToString(" "))
-                                    )
+                                    copySeed(context, words.joinToString(" "))
                                     copied = true
                                 }) {
                                     Text(if (copied) "Copied!" else "Copy to Clipboard")
                                 }
                                 Text(
-                                    "not recommended",
+                                    "not recommended, cleared when you hide it or leave",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFFFF9800)
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
+                                    if (copied) clearSeedClipboard(context)
                                     showSeed = false
                                     seedWords = null
                                     copied = false
@@ -342,6 +345,8 @@ fun SeedBackupScreen(
                                                     file.deleteRecursively()
                                                 }
                                             }
+                                            // The saved deposit address belongs to the wallet just deleted
+                                            lightningService.onchain.clearDepositAddress()
                                             showCreateConfirm = false
                                             restoreSuccess = false
                                             createSuccess = true
@@ -483,4 +488,23 @@ fun SeedBackupScreen(
             }
         )
     }
+}
+
+/** Copy the seed, flagged as sensitive so the system keeps it out of clipboard previews. */
+private fun copySeed(context: android.content.Context, seed: String) {
+    val manager = context.getSystemService(android.content.ClipboardManager::class.java) ?: return
+    val clip = android.content.ClipData.newPlainText("seed", seed)
+    clip.description.extras = android.os.PersistableBundle().apply {
+        putBoolean("android.content.extra.IS_SENSITIVE", true)
+    }
+    manager.setPrimaryClip(clip)
+}
+
+/** Take the seed back off the clipboard when the user hides it or leaves the screen. */
+private fun clearSeedClipboard(context: android.content.Context) {
+    val manager = context.getSystemService(android.content.ClipboardManager::class.java) ?: return
+    try {
+        if (android.os.Build.VERSION.SDK_INT >= 28) manager.clearPrimaryClip()
+        else manager.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+    } catch (_: Exception) {}
 }
