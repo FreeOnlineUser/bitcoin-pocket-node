@@ -409,7 +409,8 @@ fun ConnectWalletScreen(onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(12.dp))
 
-                    val lndhubUrl = "lndhub://pocketnode:pocketnode@http://127.0.0.1:${com.pocketnode.lightning.LndHubServer.PORT}"
+                    val lndhubContext = androidx.compose.ui.platform.LocalContext.current
+                    val lndhubUrl = remember { com.pocketnode.lightning.LndHubAuth.load(lndhubContext).url }
                     Text("LNDHub URL", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                     Text(

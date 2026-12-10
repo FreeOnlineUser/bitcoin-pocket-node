@@ -23,9 +23,9 @@ class LndHubServer(private val context: Context) {
     companion object {
         private const val TAG = "LndHubServer"
         const val PORT = 3000
-        private const val ACCESS_TOKEN = "pocketnode_access"
-        private const val REFRESH_TOKEN = "pocketnode_refresh"
     }
+
+    private val auth by lazy { LndHubAuth.load(context) }
 
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
@@ -75,7 +75,7 @@ class LndHubServer(private val context: Context) {
             val writer = PrintWriter(client.getOutputStream(), true)
 
             // Parse HTTP request
-            val requestLine = reader.readLine() ?: return
+            val requestLine = readLine(reader) ?: return
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
 
@@ -86,8 +86,9 @@ class LndHubServer(private val context: Context) {
             val headers = mutableMapOf<String, String>()
             var contentLength = 0
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = readLine(reader) ?: return
                 if (line.isEmpty()) break
+                if (headers.size >= LndHubAuth.MAX_HEADERS) return
                 val colonIdx = line.indexOf(":")
                 if (colonIdx > 0) {
                     val key = line.substring(0, colonIdx).trim().lowercase()
@@ -95,6 +96,16 @@ class LndHubServer(private val context: Context) {
                     headers[key] = value
                     if (key == "content-length") contentLength = value.toIntOrNull() ?: 0
                 }
+            }
+
+            if (contentLength < 0 || contentLength > LndHubAuth.MAX_BODY) {
+                sendResponse(writer, error(413, "Request too large"))
+                return
+            }
+            // A web page must not be able to drive the wallet, so anything a browser sends is refused
+            if (LndHubAuth.fromBrowser(headers)) {
+                sendResponse(writer, error(403, "Not available to web pages"))
+                return
             }
 
             // Read body
@@ -112,7 +123,7 @@ class LndHubServer(private val context: Context) {
             Log.d(TAG, "$method $path")
 
             // Route
-            val response = route(method, path, body)
+            val response = route(method, path, body, headers["authorization"])
             sendResponse(writer, response)
 
         } catch (e: Exception) {
@@ -122,25 +133,45 @@ class LndHubServer(private val context: Context) {
         }
     }
 
-    private fun route(method: String, path: String, body: String): ApiResponse {
+    private fun error(status: Int, message: String) = ApiResponse(status, JSONObject().apply {
+        put("error", true)
+        put("code", 1)
+        put("message", message)
+    })
+
+    /** One line of the request head, or null when it is longer than any real client sends. */
+    private fun readLine(reader: BufferedReader): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val c = reader.read()
+            if (c < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (c == '\n'.code) break
+            if (sb.length >= LndHubAuth.MAX_HEADER_LINE) return null
+            sb.append(c.toChar())
+        }
+        if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') sb.setLength(sb.length - 1)
+        return sb.toString()
+    }
+
+    private fun route(method: String, path: String, body: String, authorization: String?): ApiResponse {
+        // The login from the app's Connect Wallet screen, exchanged for the access token
+        if (method == "POST" && path == "/auth") {
+            val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+            val ok = auth.loginOk(
+                json.optString("login", ""), json.optString("password", ""), json.optString("refresh_token", ""))
+            if (!ok) return error(401, "bad auth")
+            return ApiResponse(200, JSONObject().apply {
+                put("access_token", auth.accessToken)
+                put("refresh_token", auth.refreshToken)
+            })
+        }
+        // Accounts aren't handed out: the only login is the one shown in the app
+        if (method == "POST" && path == "/create") return error(403, "Use the LNDHub URL from Pocket Node")
+        if (!auth.bearerOk(authorization)) return error(401, "bad auth")
+
         val lightning = LightningService.getInstance(context)
 
         return when {
-            // Auth — BlueWallet sends login/password, we accept anything
-            method == "POST" && path == "/auth" -> {
-                ApiResponse(200, JSONObject().apply {
-                    put("access_token", ACCESS_TOKEN)
-                    put("refresh_token", REFRESH_TOKEN)
-                })
-            }
-
-            // Create account — auto-provision
-            method == "POST" && path == "/create" -> {
-                ApiResponse(200, JSONObject().apply {
-                    put("login", "pocketnode")
-                    put("password", "pocketnode")
-                })
-            }
 
             // Get node info
             method == "GET" && path == "/getinfo" -> {
@@ -343,7 +374,6 @@ class LndHubServer(private val context: Context) {
         writer.print("HTTP/1.1 ${response.status} OK\r\n")
         writer.print("Content-Type: application/json\r\n")
         writer.print("Content-Length: ${body.toByteArray().size}\r\n")
-        writer.print("Access-Control-Allow-Origin: *\r\n")
         writer.print("Connection: close\r\n")
         writer.print("\r\n")
         writer.print(body)
