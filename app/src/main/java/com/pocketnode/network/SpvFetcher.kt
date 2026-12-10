@@ -228,9 +228,9 @@ object SpvFetcher {
         val payments = mutableListOf<SpvTracker.SpvPayment>()
         val txids = mutableListOf<ByteArray>()
 
-        val (txCount, headVarInt) = Wire.readVarInt(block, 80)
+        val (txCount, headVarInt) = Wire.readSize(block, 80)
         var offset = 80 + headVarInt
-        repeat(txCount.toInt()) {
+        repeat(txCount) {
             val tx = parseTx(block, offset) ?: throw IOException("tx parse failed")
             txids.add(tx.txid)
             for ((vout, out) in tx.outputs.withIndex()) {
@@ -261,45 +261,48 @@ object SpvFetcher {
     // Block/tx parsing
     // ------------------------------------------------------------------
 
-    private class TxOut(val valueSats: Long, val script: ByteArray)
-    private class ParsedTx(val txid: ByteArray, val outputs: List<TxOut>, val end: Int)
+    internal class TxOut(val valueSats: Long, val script: ByteArray)
+    internal class ParsedTx(val txid: ByteArray, val outputs: List<TxOut>, val end: Int)
 
     /** Parse one tx; txid excludes witness data (BIP 141). */
-    private fun parseTx(data: ByteArray, start: Int): ParsedTx? {
+    internal fun parseTx(data: ByteArray, start: Int): ParsedTx? {
         try {
             var cursor = start + 4  // version
             val segwit = data[cursor].toInt() == 0 && data[cursor + 1].toInt() == 1
             if (segwit) cursor += 2
             val bodyStart = cursor  // vin count onward
 
-            val (vinCount, vinVar) = Wire.readVarInt(data, cursor); cursor += vinVar
-            repeat(vinCount.toInt()) {
+            // Every count and length is checked against the bytes left (Wire.readSize),
+            // so a crafted value can't go negative, stall the cursor or size a buffer
+            val (vinCount, vinVar) = Wire.readSize(data, cursor); cursor += vinVar
+            repeat(vinCount) {
                 cursor += 36
-                val (scriptLen, sv) = Wire.readVarInt(data, cursor)
-                cursor += sv + scriptLen.toInt() + 4
+                val (scriptLen, sv) = Wire.readSize(data, cursor)
+                cursor += sv + scriptLen + 4
             }
 
             val outputs = mutableListOf<TxOut>()
-            val (voutCount, voutVar) = Wire.readVarInt(data, cursor); cursor += voutVar
-            repeat(voutCount.toInt()) {
+            val (voutCount, voutVar) = Wire.readSize(data, cursor); cursor += voutVar
+            repeat(voutCount) {
                 val value = ByteBuffer.wrap(data, cursor, 8).order(ByteOrder.LITTLE_ENDIAN).long
                 cursor += 8
-                val (scriptLen, sv) = Wire.readVarInt(data, cursor); cursor += sv
-                outputs.add(TxOut(value, data.copyOfRange(cursor, cursor + scriptLen.toInt())))
-                cursor += scriptLen.toInt()
+                val (scriptLen, sv) = Wire.readSize(data, cursor); cursor += sv
+                outputs.add(TxOut(value, data.copyOfRange(cursor, cursor + scriptLen)))
+                cursor += scriptLen
             }
             val bodyEnd = cursor  // end of vouts
 
             if (segwit) {
-                repeat(vinCount.toInt()) {
-                    val (stackCount, cv) = Wire.readVarInt(data, cursor); cursor += cv
-                    repeat(stackCount.toInt()) {
-                        val (itemLen, iv) = Wire.readVarInt(data, cursor)
-                        cursor += iv + itemLen.toInt()
+                repeat(vinCount) {
+                    val (stackCount, cv) = Wire.readSize(data, cursor); cursor += cv
+                    repeat(stackCount) {
+                        val (itemLen, iv) = Wire.readSize(data, cursor)
+                        cursor += iv + itemLen
                     }
                 }
             }
             val end = cursor + 4  // locktime
+            if (end > data.size || end <= start) return null
 
             val txid = if (segwit) {
                 val stripped = ByteArray(4 + (bodyEnd - bodyStart) + 4)

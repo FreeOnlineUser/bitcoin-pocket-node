@@ -293,16 +293,23 @@ object HeadersClient {
         return buf.array()
     }
 
-    private fun parseHeaders(payload: ByteArray): List<ByteArray> {
-        val (count, varIntSize) = Wire.readVarInt(payload, 0)
+    /** The protocol allows at most this many headers in one message. */
+    private const val MAX_HEADERS_PER_MSG = 2000
+
+    internal fun parseHeaders(payload: ByteArray): List<ByteArray> {
+        // Each header is 80 bytes plus a zero tx count, so the count is checked
+        // against the payload before any list is sized from it
+        val (count, varIntSize) = try {
+            Wire.readSize(payload, 0, MAX_HEADERS_PER_MSG)
+        } catch (_: java.io.IOException) {
+            return emptyList()
+        }
+        if (count.toLong() * 81 > payload.size - varIntSize) return emptyList()
         var offset = varIntSize
-        val headers = ArrayList<ByteArray>(count.toInt())
-        repeat(count.toInt()) {
-            if (offset + 80 > payload.size) return headers
+        val headers = ArrayList<ByteArray>(count)
+        repeat(count) {
             headers.add(payload.copyOfRange(offset, offset + 80))
-            offset += 80
-            val (_, txnVarIntSize) = Wire.readVarInt(payload, offset)  // always 0 in headers msgs
-            offset += txnVarIntSize
+            offset += 81
         }
         return headers
     }

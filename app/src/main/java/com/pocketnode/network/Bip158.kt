@@ -18,8 +18,16 @@ internal object Bip158 {
      */
     fun matches(filterBytes: ByteArray, blockHashInternal: ByteArray, scripts: List<ByteArray>): Boolean {
         if (scripts.isEmpty() || filterBytes.isEmpty()) return false
-        val (n, varIntSize) = Wire.readVarInt(filterBytes, 0)
-        if (n == 0L) return false
+        val (n, varIntSize) = try {
+            Wire.readVarInt(filterBytes, 0)
+        } catch (_: IndexOutOfBoundsException) {
+            return false
+        }
+        // Each element takes at least P + 1 bits, so a count the filter is too short
+        // to hold is a lie. Left unchecked, a huge n overflows n * M below and a
+        // peer could pick it so that every script appears to match.
+        val maxElements = (filterBytes.size - varIntSize).toLong() * 8 / (P + 1)
+        if (n <= 0L || n > maxElements) return false
 
         val k0 = leLong(blockHashInternal, 0)
         val k1 = leLong(blockHashInternal, 8)

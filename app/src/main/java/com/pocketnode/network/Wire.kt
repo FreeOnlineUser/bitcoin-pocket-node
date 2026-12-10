@@ -66,6 +66,22 @@ internal object Wire {
         }
     }
 
+    /**
+     * A count or length a peer sent, as an Int. Whatever it counts takes at least
+     * one byte each, so a value larger than the bytes left (or than [max]) is a
+     * lie and is refused before anything is allocated or looped over.
+     */
+    fun readSize(data: ByteArray, offset: Int, max: Int = Int.MAX_VALUE): Pair<Int, Int> {
+        if (offset < 0 || offset >= data.size) throw IOException("truncated")
+        val first = data[offset].toInt() and 0xFF
+        val width = when { first < 0xFD -> 1; first == 0xFD -> 3; first == 0xFE -> 5; else -> 9 }
+        if (offset + width > data.size) throw IOException("truncated")
+        val (v, size) = readVarInt(data, offset)
+        val left = data.size - offset - size
+        if (v < 0 || v > left || v > max) throw IOException("size $v out of range")
+        return v.toInt() to size
+    }
+
     fun dsha256(data: ByteArray): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
         return md.digest(md.digest(data))
