@@ -80,6 +80,8 @@ class RpcRelay(
                     continue
                 }
 
+                // LDK's requests carry the RPC password too, so they only go on to a live bitcoind
+                if (!com.pocketnode.rpc.BitcoindGuard.alive()) return
                 val response = Socket(upstreamHost, upstreamPort).use { up ->
                     up.soTimeout = 300_000
                     val upOut = up.getOutputStream()

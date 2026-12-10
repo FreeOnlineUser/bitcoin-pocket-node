@@ -1036,7 +1036,22 @@ class LightningService(private val context: Context) {
         }
     }
 
+    // The refresh loop, payments and channel actions all call handleEvents from
+    // their own threads. LDK's queue is "look at the head, then mark it handled",
+    // so two callers at once could both take the same event and the second
+    // would mark the next one handled without ever seeing it.
+    private val eventLock = java.util.concurrent.locks.ReentrantLock()
+
     fun handleEvents() {
+        eventLock.lock()
+        try {
+            handleNextEvent()
+        } finally {
+            eventLock.unlock()
+        }
+    }
+
+    private fun handleNextEvent() {
         val n = node ?: return
         try {
             val event = n.nextEvent() ?: return

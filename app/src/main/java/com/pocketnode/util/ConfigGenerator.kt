@@ -14,6 +14,7 @@ import java.security.SecureRandom
 object ConfigGenerator {
 
     private const val TAG = "ConfigGenerator"
+    private val REST_ON = Regex("(?m)^rest=1[ \\t]*$")
     private const val PREFS_NAME = "pocketnode_prefs"
     private const val KEY_RPC_USER = "rpc_user"
     private const val KEY_RPC_PASS = "rpc_password"
@@ -68,9 +69,6 @@ object ConfigGenerator {
             rpcallowip=127.0.0.1
             rpcuser=$user
             rpcpassword=$password
-            
-            # REST API — used by LDK for block sync (avoids RPC HTTP client issues)
-            rest=1
             
             # Wallet enabled for BWT (Electrum server) address tracking
             # disablewallet=0
@@ -151,9 +149,11 @@ object ConfigGenerator {
                 additions.add("listenonion=0")
             }
 
-            // REST API for LDK block sync
-            if (!content.contains("rest=1")) {
-                additions.add("rest=1")
+            // The REST interface needs no password and nothing in the app uses it,
+            // so it is switched off (it answered any app on the phone)
+            if (REST_ON.containsMatchIn(content)) {
+                confFile.writeText(REST_ON.replace(content, "rest=0"))
+                Log.i(TAG, "Migrated bitcoin.conf: REST interface switched off")
             }
 
 

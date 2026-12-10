@@ -42,6 +42,8 @@ class BitcoinRpcClient(
         walletPath: String? = null
     ): JSONObject? {
         return try {
+            // No bitcoind of ours, no request: the port could be anyone's
+            if (host == "127.0.0.1" && !BitcoindGuard.alive()) return null
             val path = walletPath ?: "/"
             val url = URL("http://$host:$port$path")
             val conn = url.openConnection() as HttpURLConnection
@@ -109,6 +111,7 @@ class BitcoinRpcClient(
     ): JSONObject? =
         withContext(Dispatchers.IO) {
             try {
+                if (host == "127.0.0.1" && !BitcoindGuard.alive()) return@withContext null
                 val path = walletPath ?: "/"
                 val url = URL("http://$host:$port$path")
                 val conn = url.openConnection() as HttpURLConnection
@@ -190,6 +193,7 @@ class BitcoinRpcClient(
     ): JSONObject? =
         withContext(Dispatchers.IO) {
             try {
+                if (host == "127.0.0.1" && !BitcoindGuard.alive()) return@withContext null
                 val url = URL("http://$host:$port/")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
