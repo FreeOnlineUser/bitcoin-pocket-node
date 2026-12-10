@@ -48,22 +48,36 @@ class ArchivePathsTest {
 
     private fun m(name: String, dir: Boolean = false, link: Boolean = false) = Triple(name, dir, link)
 
+    private val complete = listOf(
+        m("chainstate/CURRENT"), m("chainstate/MANIFEST-000004"), m("chainstate/000005.ldb"),
+        m("blocks/index/CURRENT"), m("blocks/index/MANIFEST-000002"), m("blocks/index/000003.ldb"))
+
     @Test
     fun aGoodArchivePassesTheCheck() {
-        assertNull(ArchivePaths.problemWith(sequenceOf(
-            m("chainstate/", dir = true), m("chainstate/CURRENT"), m("blocks/index/000003.ldb"),
-            m("blocks/blk05432.dat"), m("blocks/rev05432.dat"), m("blocks/xor.dat"), m("fee_estimates.dat"))))
+        assertNull(ArchivePaths.problemWith((complete + listOf(
+            m("chainstate/", dir = true), m("blocks/blk05432.dat"), m("blocks/rev05432.dat"),
+            m("blocks/xor.dat"), m("fee_estimates.dat"))).asSequence()))
     }
 
     @Test
     fun badArchivesAreNamedBeforeAnythingIsUnpacked() {
-        val good = listOf(m("chainstate/CURRENT"), m("blocks/index/000003.ldb"))
-        org.junit.Assert.assertNotNull(ArchivePaths.problemWith((good + m("../lightning/keys_seed")).asSequence()))
-        org.junit.Assert.assertNotNull(ArchivePaths.problemWith((good + m("bitcoin.conf")).asSequence()))
-        org.junit.Assert.assertNotNull(ArchivePaths.problemWith((good + m("chainstate/x", link = true)).asSequence()))
-        org.junit.Assert.assertNotNull(ArchivePaths.problemWith((good + m("blocks/blk2147483647.dat")).asSequence()))
-        org.junit.Assert.assertNotNull(ArchivePaths.problemWith(sequenceOf(m("blocks/index/000003.ldb"))))
-        org.junit.Assert.assertNotNull(ArchivePaths.problemWith(sequenceOf(m("chainstate/CURRENT"))))
+        fun bad(vararg extra: Triple<String, Boolean, Boolean>) =
+            org.junit.Assert.assertNotNull(ArchivePaths.problemWith((complete + extra).asSequence()))
+        bad(m("../lightning/keys_seed"))
+        bad(m("bitcoin.conf"))
+        bad(m("chainstate/x", link = true))
+        bad(m("blocks/blk2147483647.dat"))
+        bad(m("chainstate/CURRENT"))  // the same file a second time
         org.junit.Assert.assertNotNull(ArchivePaths.problemWith(emptySequence()))
+    }
+
+    @Test
+    fun aTokenCopyIsNotAChainstate() {
+        // One empty file under each folder used to be enough to pass
+        org.junit.Assert.assertNotNull(ArchivePaths.incomplete(setOf("chainstate/x", "blocks/index/x")))
+        org.junit.Assert.assertNotNull(ArchivePaths.incomplete(setOf("chainstate/CURRENT", "chainstate/MANIFEST-000001")))
+        org.junit.Assert.assertNotNull(ArchivePaths.incomplete(
+            setOf("chainstate/CURRENT", "blocks/index/CURRENT", "blocks/index/MANIFEST-000001")))
+        assertNull(ArchivePaths.incomplete(complete.map { it.first }.toSet()))
     }
 }

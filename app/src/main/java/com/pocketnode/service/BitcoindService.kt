@@ -147,9 +147,7 @@ class BitcoindService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        com.pocketnode.rpc.BitcoindGuard.probe = {
-            bitcoindProcess?.isAlive == true || findBitcoindPids().isNotEmpty()
-        }
+        com.pocketnode.rpc.BitcoindGuard.install(this)
         createNotificationChannel()
     }
 

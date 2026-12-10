@@ -35,22 +35,32 @@ object ArchivePaths {
      * member as (name, isDirectory, isLink).
      */
     fun problemWith(members: Sequence<Triple<String, Boolean, Boolean>>): String? {
-        var chainstate = false
-        var blockIndex = false
+        val files = HashSet<String>()
         var count = 0
         for ((name, isDir, isLink) in members) {
             if (++count > MAX_MEMBERS) return "it holds too many files"
             val member = safeMember(name) ?: return "it holds an unexpected file (${name.take(60)})"
             if (isLink) return "it holds a link (${name.take(60)})"
             if (isDir) continue
-            if (member.startsWith("chainstate/")) chainstate = true
-            if (member.startsWith("blocks/index/")) blockIndex = true
+            if (!files.add(member)) return "it lists a file twice (${name.take(60)})"
             if (member.startsWith("blocks/blk") && blockFileNumber(member) == null) {
                 return "it holds a block file with an impossible number (${name.take(60)})"
             }
         }
-        if (!chainstate) return "it has no chainstate"
-        if (!blockIndex) return "it has no block index"
+        return incomplete(files)
+    }
+
+    /**
+     * What a set of files is missing to be a node's databases, or null. Both
+     * the chainstate and the block index are LevelDB folders, and LevelDB can't
+     * open one without its CURRENT file and the MANIFEST that file names.
+     * This catches an empty or token copy; it can't vouch for the contents.
+     */
+    fun incomplete(files: Set<String>): String? {
+        for (db in listOf("chainstate", "blocks/index")) {
+            if ("$db/CURRENT" !in files) return "it has no $db"
+            if (files.none { it.startsWith("$db/MANIFEST-") }) return "its $db is incomplete"
+        }
         return null
     }
 

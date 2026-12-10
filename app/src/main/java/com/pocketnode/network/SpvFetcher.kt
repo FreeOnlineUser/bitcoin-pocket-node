@@ -85,8 +85,7 @@ object SpvFetcher {
                 Log.i(TAG, "Tor is on but not ready; SPV scan skipped")
                 return@withContext 0
             }
-            val torActive = TorManager.enabledFlow.value &&
-                TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
+            val torActive = TorManager.enabledFlow.value
 
             val session = openFilterPeer(rpc, blocks.toInt(), torActive) ?: run {
                 Log.i(TAG, "No filter-serving peer reachable; SPV scan skipped")
@@ -191,8 +190,8 @@ object SpvFetcher {
         }
 
         for ((host, port) in candidates.distinct().take(8)) {
+            val session = P2pSession(host, port, torActive)
             try {
-                val session = P2pSession(host, port, torActive)
                 session.connect(startHeight)
                 if (session.peerServices and P2pSession.NODE_COMPACT_FILTERS != 0L) {
                     lastGoodFilterPeer = host to port
@@ -200,6 +199,7 @@ object SpvFetcher {
                 }
                 session.close()
             } catch (e: Exception) {
+                session.close()
                 Log.d(TAG, "Filter peer $host:$port failed: ${e.message}")
             }
         }

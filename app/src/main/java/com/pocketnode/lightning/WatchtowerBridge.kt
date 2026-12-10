@@ -234,10 +234,16 @@ class WatchtowerBridge(private val context: Context) {
         }
 
         for (blob in blobs) {
-            queue.put(WatchtowerQueue.Entry(
-                blob.channelId, blob.breachTxid, blob.sweepAddress, blob.revocationPubkey,
-                blob.localDelayPubkey, blob.csvDelay.toLong(), blob.toLocalSig,
-                blob.toRemotePubkey, blob.toRemoteSig))
+            // LDK has already let go of the whole batch, so one that can't be
+            // written must not stop the others being saved
+            try {
+                queue.put(WatchtowerQueue.Entry(
+                    blob.channelId, blob.breachTxid, blob.sweepAddress, blob.revocationPubkey,
+                    blob.localDelayPubkey, blob.csvDelay.toLong(), blob.toLocalSig,
+                    blob.toRemotePubkey, blob.toRemoteSig))
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not save a justice blob for the tower: ${e.message}")
+            }
         }
         val pending = queue.all()
         if (pending.isEmpty()) return 0
@@ -278,6 +284,11 @@ class WatchtowerBridge(private val context: Context) {
         if (!connected && !sshConnected) {
             Log.w(TAG, "Cannot reach the watchtower; ${pending.size} blob(s) kept for the next attempt")
             lastUnreachableAt = System.currentTimeMillis()
+            // A tunnel can be up even though the tower behind it refused us
+            try {
+                if (localPort > 0) sshSession?.delPortForwardingL(localPort)
+                sshSession?.disconnect()
+            } catch (_: Exception) {}
             return 0
         }
         sessionFeeRate = sweepFeeRate
@@ -298,10 +309,12 @@ class WatchtowerBridge(private val context: Context) {
             }
             val remaining = native.wtclient_remaining_updates()
             Log.i(TAG, "Pushed $pushed blob(s) to tower ($remaining slots remaining, ${queue.size()} waiting)")
-            native.wtclient_disconnect()
         } catch (e: Exception) {
             Log.e(TAG, "Watchtower push failed: ${e.message}; ${queue.size()} blob(s) kept for the next attempt")
         } finally {
+            try { native.wtclient_disconnect() } catch (_: Exception) {}
+            // Anything still waiting (refused or failed) is retried on the slow schedule too
+            if (queue.size() > 0) lastUnreachableAt = System.currentTimeMillis()
             try {
                 if (localPort > 0) sshSession?.delPortForwardingL(localPort)
                 sshSession?.disconnect()
@@ -392,17 +405,25 @@ class WatchtowerBridge(private val context: Context) {
         }
         com.pocketnode.ssh.SshHostKeys.connect(sshSession, 15000)
 
-        // The tower listens on the node itself, so the far end of the tunnel is its loopback
-        val localPort = sshSession.setPortForwardingL(0, "127.0.0.1", towerPort)
-        Log.i(TAG, "SSH tunnel established, local port $localPort -> node 127.0.0.1:$towerPort")
+        val localPort: Int
+        val connectResult: Int
+        try {
+            // The tower listens on the node itself, so the far end of the tunnel is its loopback
+            localPort = sshSession.setPortForwardingL(0, "127.0.0.1", towerPort)
+            Log.i(TAG, "SSH tunnel established, local port $localPort -> node 127.0.0.1:$towerPort")
 
-        val connectResult = native.wtclient_connect(
-            "127.0.0.1:$localPort",
-            towerPubKey,
-            clientKey,
-            1024,
-            sweepFeeRate
-        )
+            connectResult = native.wtclient_connect(
+                "127.0.0.1:$localPort",
+                towerPubKey,
+                clientKey,
+                1024,
+                sweepFeeRate
+            )
+        } catch (e: Exception) {
+            // The caller never gets this session, so it is closed here
+            try { sshSession.disconnect() } catch (_: Exception) {}
+            throw e
+        }
 
         if (connectResult == 0) {
             Log.i(TAG, "Connected to LND tower via SSH tunnel (fee rate: $sweepFeeRate sat/kw)")

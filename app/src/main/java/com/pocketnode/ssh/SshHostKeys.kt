@@ -32,8 +32,7 @@ object SshHostKeys {
     fun session(context: Context, jsch: JSch, user: String, host: String, port: Int): Session {
         val file = knownHosts(context)
         if (!file.exists()) file.createNewFile()
-        jsch.setKnownHosts(file.absolutePath)
-        jsch.hostKeyRepository = Tofu(jsch.hostKeyRepository)
+        jsch.hostKeyRepository = Tofu(file)
         return jsch.getSession(user, host, port).apply {
             setConfig("StrictHostKeyChecking", "yes")
         }
@@ -53,26 +52,54 @@ object SshHostKeys {
 
     /** Drop every saved key for this host, so the next connection trusts it afresh. */
     fun forget(context: Context, host: String, port: Int = 22) {
-        val jsch = JSch()
         val file = knownHosts(context)
         if (!file.exists()) return
-        jsch.setKnownHosts(file.absolutePath)
         val name = if (port == 22) host else "[$host]:$port"
-        jsch.hostKeyRepository.remove(name, null)
+        Tofu(file).remove(name, null)
     }
 
-    /** Adds unknown hosts (first use), refuses changed ones. */
-    internal class Tofu(private val inner: HostKeyRepository) : HostKeyRepository by inner {
-        override fun check(host: String?, key: ByteArray?): Int {
-            val result = inner.check(host, key)
+    /**
+     * Adds unknown hosts (first use), refuses changed ones.
+     *
+     * Several connections can be open at once, each with its own JSch. If each
+     * kept its own copy of the saved keys, the last one to save would write the
+     * file without the keys the others had added, and those hosts would look new
+     * again. So every operation here reads the file afresh and runs under one
+     * lock for the whole app.
+     */
+    internal class Tofu(private val file: File) : HostKeyRepository {
+        private fun fresh(): HostKeyRepository =
+            JSch().apply { setKnownHosts(file.absolutePath) }.hostKeyRepository
+
+        override fun check(host: String?, key: ByteArray?): Int = synchronized(LOCK) {
+            val repo = fresh()
+            val result = repo.check(host, key)
             if (result == HostKeyRepository.NOT_INCLUDED && host != null && key != null) {
                 // JSch only compares keys of the same type, so a known host offering
                 // another type looks new. Any saved key for the host makes it a change.
-                if (inner.getHostKey(host, null).isNotEmpty()) return HostKeyRepository.CHANGED
-                inner.add(HostKey(host, key), null as UserInfo?)
+                if (repo.getHostKey(host, null).isNotEmpty()) return HostKeyRepository.CHANGED
+                repo.add(HostKey(host, key), null as UserInfo?)
                 return HostKeyRepository.OK
             }
-            return result
+            result
+        }
+
+        override fun add(hostkey: HostKey?, ui: UserInfo?) = synchronized(LOCK) { fresh().add(hostkey, ui) }
+
+        override fun remove(host: String?, type: String?) = synchronized(LOCK) { fresh().remove(host, type) }
+
+        override fun remove(host: String?, type: String?, key: ByteArray?) =
+            synchronized(LOCK) { fresh().remove(host, type, key) }
+
+        override fun getKnownHostsRepositoryID(): String = file.absolutePath
+
+        override fun getHostKey(): Array<HostKey> = synchronized(LOCK) { fresh().hostKey }
+
+        override fun getHostKey(host: String?, type: String?): Array<HostKey> =
+            synchronized(LOCK) { fresh().getHostKey(host, type) }
+
+        private companion object {
+            val LOCK = Any()
         }
     }
 }

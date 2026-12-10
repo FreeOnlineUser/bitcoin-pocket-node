@@ -114,6 +114,8 @@ class WatchtowerManager(private val context: Context) {
             .remove("ssh_host")
             .remove("ssh_port")
             .remove("ssh_user")
+            .remove("ssh_password")
+            .remove("ssh_password")
             .apply()
         Log.i(TAG, "Watchtower configuration removed")
     }

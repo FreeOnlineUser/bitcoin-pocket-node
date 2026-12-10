@@ -159,9 +159,8 @@ class ElectrumServer(
                                 val response = handleRequest(request)
                                 responses.put(response)
                             }
-                            val s = responses.toString()
                             Log.d(TAG, ">>> batch(${batch.length()}) sent")
-                            writer?.println(s)
+                            sendLine(responses.toString(), notification = false)
                         } else {
                             val request = JSONObject(trimmed)
                             val response = handleRequest(request)
@@ -330,6 +329,12 @@ class ElectrumServer(
          * it has stopped reading, and is dropped so the poller isn't held up.
          */
         private fun sendJson(json: JSONObject, notification: Boolean = false) {
+            val s = json.toString()
+            Log.d(TAG, ">>> ${s.take(200)}")
+            sendLine(s, notification)
+        }
+
+        private fun sendLine(s: String, notification: Boolean) {
             if (notification) {
                 if (!sendLock.tryLock(NOTIFY_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)) {
                     Log.w(TAG, "Dropping an Electrum client that stopped reading")
@@ -340,8 +345,6 @@ class ElectrumServer(
                 sendLock.lock()
             }
             try {
-                val s = json.toString()
-                Log.d(TAG, ">>> ${s.take(200)}")
                 writer?.println(s)
             } catch (e: Exception) {
                 Log.d(TAG, "Send failed: ${e.message}")

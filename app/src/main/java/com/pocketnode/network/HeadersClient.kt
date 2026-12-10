@@ -39,6 +39,11 @@ object HeadersClient {
     @Volatile
     private var lastGoodPeer: Pair<String, Int>? = null
     private var emptyAnswers = 0
+    /** A peer that stopped telling us anything new; passed over on the next probe. */
+    private var avoidPeer: Pair<String, Int>? = null
+
+    private suspend fun knownHeaders(rpc: BitcoinRpcClient): Long =
+        rpc.getBlockchainInfo()?.takeIf { !it.optBoolean("_rpc_error", false) }?.optLong("headers", 0L) ?: 0L
 
     // Peers bitcoind was actually connected to at the end of the last full
     // burst — verified live, unlike addrman gossip (observed ~90% dead).
@@ -88,10 +93,13 @@ object HeadersClient {
 
         // With Tor on but not up, wait for it: a direct probe would show this phone's address
         if (TorManager.wantedButNotReady()) return@withContext ProbeResult(false, error = "Tor not ready")
-        val torActive = TorManager.enabledFlow.value &&
-            TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
+        // From the setting alone, so Tor dropping after the check can't turn into a direct connection
+        val torActive = TorManager.enabledFlow.value
         val fromAddrman = peerCandidates(rpc, torActive)
+        val skip = avoidPeer
+        avoidPeer = null
         val candidates = (listOfNotNull(lastGoodPeer) + livePeers + fromAddrman).distinct()
+            .let { all -> all.filter { it != skip }.ifEmpty { all } }
         if (candidates.isEmpty()) return@withContext ProbeResult(false, error = "no peer candidates")
 
         val deadline = System.currentTimeMillis() + PROBE_DEADLINE_MS
@@ -100,22 +108,27 @@ object HeadersClient {
         for ((host, port) in candidates.take(MAX_PEER_ATTEMPTS)) {
             if (System.currentTimeMillis() > deadline) break
             try {
+                val before = knownHeaders(rpc)
                 val headers = fetchHeaders(host, port, locator, startHeight.toInt(), torActive)
                 val accepted = submitAll(rpc, headers)
                 // Headers our node refused mean a bad peer, not a successful probe
                 if (headers.isNotEmpty() && accepted == 0) throw java.io.IOException("headers not accepted")
-                if (accepted > 0) {
+                // submitheader also says yes to headers we already have, so progress
+                // is measured by whether our header chain actually grew
+                val gained = (knownHeaders(rpc) - before).coerceAtLeast(0)
+                if (gained > 0) {
                     emptyAnswers = 0
                     lastGoodPeer = host to port
                 } else if (++emptyAnswers >= 3) {
-                    // "Nothing new" three times running: ask someone else next time,
-                    // so one peer can't keep us behind by staying quiet
+                    // Nothing new three times running: ask someone else next time,
+                    // so one peer can't keep us behind by staying quiet or repeating itself
                     emptyAnswers = 0
                     lastGoodPeer = null
+                    avoidPeer = host to port
                 } else {
                     lastGoodPeer = host to port
                 }
-                return@withContext ProbeResult(true, accepted, "$host:$port")
+                return@withContext ProbeResult(true, gained.toInt(), "$host:$port")
             } catch (e: Exception) {
                 lastError = "${e.javaClass.simpleName}: ${e.message}"
                 Log.d(TAG, "Peer $host:$port failed: $lastError")

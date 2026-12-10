@@ -231,7 +231,12 @@ class ShareClient(private val context: Context) {
             val filteredTotal = downloadList.sumOf { it.size }
             // Checked before anything local is deleted: an empty or oversized list
             // would otherwise wipe the chainstate and leave nothing in its place
-            if (downloadList.none { it.path.startsWith("chainstate/") } || filteredTotal > MAX_TOTAL_BYTES) {
+            val listed = downloadList.map { it.path }
+            val names = listed.toSet()
+            val missing = com.pocketnode.snapshot.ArchivePaths.incomplete(names)
+            if (names.size != listed.size || missing != null || filteredTotal > MAX_TOTAL_BYTES ||
+                downloadList.any { it.path.endsWith("/CURRENT") && it.size == 0L }) {
+                Log.e(TAG, "Refusing file list: ${missing ?: "duplicate, empty or oversized entries"}")
                 _state.value = DownloadState(phase = "Error: the sender's file list is not valid")
                 return@withContext false
             }
@@ -308,7 +313,7 @@ class ShareClient(private val context: Context) {
                 val fileConn = com.pocketnode.tor.TorAwareHttp.openRouted("http://$host:$port/file/$path")
                 fileConn.connectTimeout = 10_000
                 fileConn.readTimeout = if (host.endsWith(".onion")) 120_000 else 60_000
-                
+
                 if (fileConn.responseCode != 200) {
                     Log.e(TAG, "Failed to download $path: HTTP ${fileConn.responseCode}")
                     _state.value = _state.value.copy(phase = "Error downloading $path")

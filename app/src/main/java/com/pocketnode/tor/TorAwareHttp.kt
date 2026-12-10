@@ -22,7 +22,9 @@ object TorAwareHttp {
      */
     fun openConnection(url: String): HttpURLConnection {
         requireTorIfWanted()
-        val torEnabled = TorManager.enabledFlow.value && TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
+        // Decided by the setting alone. If Tor drops a moment after the check
+        // above, the request fails at the proxy and does not go out directly.
+        val torEnabled = TorManager.enabledFlow.value
 
         val targetUrl = if (torEnabled) toOnionUrl(url) else url
         val proxy = if (torEnabled) {
@@ -81,8 +83,7 @@ object TorAwareHttp {
         val host = URL(url).host.lowercase()
         val isOnion = host.endsWith(".onion")
         requireTorIfWanted()
-        val torRunning = TorManager.enabledFlow.value &&
-            TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
+        val torRunning = TorManager.enabledFlow.value
         if (isOnion && !torRunning) {
             throw java.io.IOException("Tor must be running to reach a .onion address")
         }

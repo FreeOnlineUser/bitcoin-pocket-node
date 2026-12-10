@@ -41,10 +41,20 @@ class WatchtowerQueue(private val dir: File) {
             "remotesig=${hex(e.toRemoteSig)}",
         ).joinToString("\n")
         val tmp = File(dir, "${e.id}.tmp")
-        tmp.writeText(text)
+        // Forced to disk before the rename, and the folder after it: a power cut
+        // must not leave an entry that only existed in memory
+        java.io.FileOutputStream(tmp).use { out ->
+            out.write(text.toByteArray())
+            out.fd.sync()
+        }
         if (!tmp.renameTo(File(dir, "${e.id}.wtq"))) {
             tmp.delete()
             throw java.io.IOException("could not save watchtower entry ${e.id}")
+        }
+        try {
+            java.nio.channels.FileChannel.open(dir.toPath(), java.nio.file.StandardOpenOption.READ).use { it.force(true) }
+        } catch (_: Exception) {
+            // Not every filesystem lets a folder be synced; the file itself already is
         }
     }
 

@@ -44,9 +44,14 @@ internal class P2pSession(
     }
     // Read timeouts only bound the gap between bytes, so a peer trickling data or
     // sending pings forever would hold the session open. This closes it regardless.
-    private val lifetime = java.util.Timer("p2p-lifetime", true).apply {
-        schedule(object : java.util.TimerTask() {
-            override fun run() { try { socket.close() } catch (_: Exception) {} }
+    private val lifetime = java.util.Timer("p2p-lifetime", true)
+
+    init {
+        lifetime.schedule(object : java.util.TimerTask() {
+            override fun run() {
+                try { socket.close() } catch (_: Exception) {}
+                lifetime.cancel() // its thread ends with it
+            }
         }, MAX_LIFETIME_MS)
     }
     private lateinit var input: DataInputStream

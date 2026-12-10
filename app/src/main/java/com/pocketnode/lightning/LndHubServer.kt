@@ -26,6 +26,8 @@ class LndHubServer(private val context: Context) {
     }
 
     private val auth by lazy { LndHubAuth.load(context) }
+    private val openClients = java.util.concurrent.atomic.AtomicInteger(0)
+    private val MAX_CLIENTS = 8
 
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
@@ -47,7 +49,15 @@ class LndHubServer(private val context: Context) {
                 while (isActive) {
                     try {
                         val client = serverSocket?.accept() ?: break
-                        launch { handleClient(client) }
+                        // A wallet app uses a connection or two. More than this is not a wallet.
+                        if (openClients.get() >= MAX_CLIENTS) {
+                            try { client.close() } catch (_: Exception) {}
+                            continue
+                        }
+                        openClients.incrementAndGet()
+                        launch {
+                            try { handleClient(client) } finally { openClients.decrementAndGet() }
+                        }
                     } catch (e: Exception) {
                         if (isActive) Log.e(TAG, "Accept error", e)
                     }
@@ -85,10 +95,12 @@ class LndHubServer(private val context: Context) {
             // Read headers
             val headers = mutableMapOf<String, String>()
             var contentLength = 0
+            var headerLines = 0
             while (true) {
                 val line = readLine(reader) ?: return
                 if (line.isEmpty()) break
-                if (headers.size >= LndHubAuth.MAX_HEADERS) return
+                // Lines, not distinct names: the same header repeated must count
+                if (++headerLines > LndHubAuth.MAX_HEADERS) return
                 val colonIdx = line.indexOf(":")
                 if (colonIdx > 0) {
                     val key = line.substring(0, colonIdx).trim().lowercase()

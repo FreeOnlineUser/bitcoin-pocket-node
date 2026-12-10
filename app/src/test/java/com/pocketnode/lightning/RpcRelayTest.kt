@@ -33,7 +33,37 @@ class RpcRelayTest {
                 Thread { fakeBitcoind(s) }.start()
             }
         }.apply { isDaemon = true }.start()
+        com.pocketnode.rpc.BitcoindGuard.probe = { bitcoindUp }
         relay = RpcRelay(upstream.localPort) { reported.add(it) }.start()
+    }
+
+    @Volatile private var bitcoindUp = true
+
+    @Test
+    fun nothingIsForwardedWhileBitcoindIsDown() {
+        bitcoindUp = false
+        Thread.sleep(400) // let a cached "alive" answer lapse
+        Socket("127.0.0.1", relay.port).use { s ->
+            s.soTimeout = 3000
+            s.getOutputStream().write(request("""{"method":"getblockcount","params":[],"id":1}""").toByteArray())
+            // The relay closes the connection without contacting whatever is on the upstream port
+            assertEquals(-1, s.getInputStream().read())
+        }
+    }
+
+    @Test
+    fun aChunkedRequestCannotSizeAHugeBuffer() {
+        Socket("127.0.0.1", relay.port).use { s ->
+            s.soTimeout = 3000
+            s.getOutputStream().write(
+                "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n7fffffff\r\n".toByteArray())
+            assertEquals(-1, s.getInputStream().read())
+        }
+        // And the relay is still serving afterwards
+        Socket("127.0.0.1", relay.port).use { s ->
+            s.getOutputStream().write(request("""{"method":"getblockcount","params":[],"id":1}""").toByteArray())
+            assertEquals("""{"result":42,"error":null,"id":1}""", String(readHttp(BufferedInputStream(s.getInputStream()))!!.second))
+        }
     }
 
     @After

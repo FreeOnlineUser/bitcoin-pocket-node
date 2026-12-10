@@ -141,7 +141,7 @@ class RpcRelay(
         val length = headers["content-length"]?.toLongOrNull()
         when {
             headers["transfer-encoding"]?.lowercase()?.contains("chunked") == true -> {
-                body = readChunked(input, raw)
+                body = readChunked(input, raw, if (isResponse) MAX_RESPONSE_BYTES else MAX_REQUEST_BYTES)
             }
             length != null -> {
                 // Requests come from any local app that finds this port; LDK's are a few
@@ -153,7 +153,15 @@ class RpcRelay(
             }
             isResponse -> {
                 // No length: the body runs to EOF, so the connection ends with it.
-                body = input.readBytes()
+                val all = ByteArrayOutputStream()
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (all.size() + n > MAX_RESPONSE_BYTES) throw java.io.IOException("HTTP body too large")
+                    all.write(buf, 0, n)
+                }
+                body = all.toByteArray()
                 raw.write(body)
                 closeAfter = true
             }
@@ -180,21 +188,29 @@ class RpcRelay(
             if (b < 0) throw java.io.EOFException("EOF in chunk header")
             raw.write(b)
             if (b == '\n'.code) break
+            if (line.size() >= 1024) throw java.io.IOException("chunk header too long")
             if (b != '\r'.code) line.write(b)
         }
         return String(line.toByteArray(), Charsets.ISO_8859_1)
     }
 
-    private fun readChunked(input: InputStream, raw: OutputStream): ByteArray {
+    private fun readChunked(input: InputStream, raw: OutputStream, max: Long): ByteArray {
         val decoded = ByteArrayOutputStream()
         while (true) {
-            val size = readLine(input, raw).substringBefore(';').trim().toInt(16)
-            if (size == 0) {
+            // A chunk size is checked against what is left of the budget before
+            // anything is allocated for it
+            val size = readLine(input, raw).substringBefore(';').trim().toLongOrNull(16)
+                ?: throw java.io.IOException("bad chunk size")
+            if (size < 0 || decoded.size() + size > max) throw java.io.IOException("HTTP body too large")
+            if (size == 0L) {
                 // Trailers, then a blank line.
-                while (readLine(input, raw).isNotEmpty()) {}
+                var trailers = 0
+                while (readLine(input, raw).isNotEmpty()) {
+                    if (++trailers > 32) throw java.io.IOException("too many trailers")
+                }
                 return decoded.toByteArray()
             }
-            val chunk = readExactly(input, size)
+            val chunk = readExactly(input, size.toInt())
             raw.write(chunk)
             decoded.write(chunk)
             readLine(input, raw)  // CRLF after the chunk

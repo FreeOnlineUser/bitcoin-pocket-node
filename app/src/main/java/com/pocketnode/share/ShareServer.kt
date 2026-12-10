@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Lightweight HTTP file server for phone-to-phone node sharing.
  * Serves chainstate, block index, xor.dat, tip blocks, block filters, and the APK.
- * 
+ *
  * Max 2 concurrent transfers. Read-only. Binds to local network only.
  */
 class ShareServer(private val context: Context) {
@@ -30,6 +30,8 @@ class ShareServer(private val context: Context) {
         /** One receiver uses a handful of connections; this is far above that. */
         private const val MAX_OPEN_CONNECTIONS = 32
         private const val STALL_MS = 60_000L
+        private const val MAX_HEAD_LINE = 8 * 1024
+        private const val MAX_HEADER_LINES = 64
 
         private val _activeTransfers = MutableStateFlow<Map<Int, TransferInfo>>(emptyMap())
         val activeTransfersFlow: StateFlow<Map<Int, TransferInfo>> = _activeTransfers
@@ -153,19 +155,58 @@ class ShareServer(private val context: Context) {
         _isRunning.value = false
     }
 
+    /** One line of a request head, or null at end of stream or when it is too long. */
+    private fun readHeadLine(reader: java.io.BufferedReader): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val c = reader.read()
+            if (c < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (c == '\n'.code) break
+            if (sb.length >= MAX_HEAD_LINE) return null
+            sb.append(c.toChar())
+        }
+        if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') sb.setLength(sb.length - 1)
+        return sb.toString()
+    }
+
+    /**
+     * A socket write has no timeout of its own. This closes the connection when
+     * [sent] stops moving, so a receiver that stops reading can't hold a slot.
+     */
+    private fun stallWatch(socket: Socket, sent: java.util.concurrent.atomic.AtomicLong, what: String): java.util.Timer {
+        val timer = java.util.Timer("share-stall", true)
+        timer.schedule(object : java.util.TimerTask() {
+            var last = -1L
+            override fun run() {
+                val now = sent.get()
+                if (now == last) {
+                    Log.w(TAG, "Receiver stalled on $what, closing")
+                    try { socket.close() } catch (_: Exception) {}
+                    timer.cancel()
+                }
+                last = now
+            }
+        }, STALL_MS, STALL_MS)
+        return timer
+    }
+
     private fun handleConnection(socket: Socket) {
         openConnections.incrementAndGet()
         Thread {
             try {
                 socket.soTimeout = 30_000
                 val reader = socket.getInputStream().bufferedReader()
-                val requestLine = reader.readLine() ?: return@Thread
-                
-                // Read headers
+                // Anyone on the WiFi can connect, so the request head is read with limits:
+                // a line that never ends, or headers that never stop, close the connection
+                val requestLine = readHeadLine(reader) ?: return@Thread
+
                 val headers = mutableMapOf<String, String>()
-                var line: String?
-                while (reader.readLine().also { line = it } != null && line!!.isNotEmpty()) {
-                    val parts = line!!.split(": ", limit = 2)
+                var headerLines = 0
+                while (true) {
+                    val line = readHeadLine(reader) ?: return@Thread
+                    if (line.isEmpty()) break
+                    if (++headerLines > MAX_HEADER_LINES) return@Thread
+                    val parts = line.split(": ", limit = 2)
                     if (parts.size == 2) headers[parts[0].lowercase()] = parts[1]
                 }
 
@@ -342,7 +383,7 @@ class ShareServer(private val context: Context) {
      */
     private fun serveManifest(socket: Socket) {
         if (activeConnections.get() >= MAX_CONCURRENT) {
-            sendResponse(socket, 503, "Service Unavailable", 
+            sendResponse(socket, 503, "Service Unavailable",
                 "Max concurrent transfers reached ($MAX_CONCURRENT). Try again later.")
             return
         }
@@ -521,7 +562,7 @@ class ShareServer(private val context: Context) {
         try {
             val apkPath = context.packageManager.getApplicationInfo(context.packageName, 0).sourceDir
             val apkFile = File(apkPath)
-            
+
             val out = socket.getOutputStream()
             val header = buildString {
                 append("HTTP/1.1 200 OK\r\n")
@@ -532,13 +573,20 @@ class ShareServer(private val context: Context) {
                 append("\r\n")
             }
             out.write(header.toByteArray())
-            
-            apkFile.inputStream().use { input ->
-                val buffer = ByteArray(65536)
-                var read: Int
-                while (input.read(buffer).also { read = it } != -1) {
-                    out.write(buffer, 0, read)
+
+            val sent = java.util.concurrent.atomic.AtomicLong(0)
+            val stallCheck = stallWatch(socket, sent, "the APK")
+            try {
+                apkFile.inputStream().use { input ->
+                    val buffer = ByteArray(65536)
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        out.write(buffer, 0, read)
+                        sent.addAndGet(read.toLong())
+                    }
                 }
+            } finally {
+                stallCheck.cancel()
             }
             out.flush()
         } catch (e: Exception) {
@@ -546,7 +594,7 @@ class ShareServer(private val context: Context) {
         }
     }
 
-    private fun sendResponse(socket: Socket, code: Int, status: String, body: String, 
+    private fun sendResponse(socket: Socket, code: Int, status: String, body: String,
                             contentType: String = "text/plain") =
         sendResponse(socket, code, status, body.toByteArray(Charsets.UTF_8), contentType)
 
