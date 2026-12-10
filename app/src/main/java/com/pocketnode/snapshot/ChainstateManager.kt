@@ -453,7 +453,12 @@ class ChainstateManager private constructor(private val context: Context) {
                 var entry = tarInput.nextTarEntry
                 var fileCount = 0
                 while (entry != null) {
-                    val outFile = dataDir.resolve(entry.name)
+                    val member = ArchivePaths.safeMember(entry.name)
+                    if (member == null || entry.isSymbolicLink || entry.isLink) {
+                        tarInput.close()
+                        throw Exception("The archive from the node holds an unexpected file: ${entry.name.take(80)}")
+                    }
+                    val outFile = dataDir.resolve(member)
                     if (entry.isDirectory) {
                         outFile.mkdirs()
                     } else {
@@ -463,11 +468,8 @@ class ChainstateManager private constructor(private val context: Context) {
                         }
                         fileCount++
                         // Track the highest blk file number
-                        val blkMatch = Regex("blk(\\d+)\\.dat").find(entry.name)
-                        if (blkMatch != null) {
-                            val num = blkMatch.groupValues[1].toIntOrNull() ?: 0
-                            if (num > lastBlkFileNum) lastBlkFileNum = num
-                        }
+                        val num = ArchivePaths.blockFileNumber(member)
+                        if (num != null && num > lastBlkFileNum) lastBlkFileNum = num
                     }
                     if (fileCount % 50 == 0) {
                         _state.value = _state.value.copy(

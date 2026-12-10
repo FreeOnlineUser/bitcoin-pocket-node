@@ -376,7 +376,13 @@ class BlockFilterManager(private val context: Context) {
             )
             var entry = tarInput.nextTarEntry
             while (entry != null) {
-                val outFile = dataDir.resolve(entry.name)
+                val member = ArchivePaths.safeMember(entry.name, onlyUnder = FILTER_DIR)
+                if (member == null || entry.isSymbolicLink || entry.isLink) {
+                    tarInput.close()
+                    localArchive.delete()
+                    throw Exception("The archive from the node holds an unexpected file: ${entry.name.take(80)}")
+                }
+                val outFile = dataDir.resolve(member)
                 if (entry.isDirectory) {
                     outFile.mkdirs()
                 } else {
