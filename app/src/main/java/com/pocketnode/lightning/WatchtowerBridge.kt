@@ -71,16 +71,15 @@ class WatchtowerBridge(private val context: Context) {
      */
     private fun estimateSweepFeeRate(): Long {
         return try {
-            val prefs = context.getSharedPreferences("bitcoin_prefs", Context.MODE_PRIVATE)
-            val rpcPort = prefs.getInt("rpc_port", 8332)
-            val rpcUser = prefs.getString("rpc_user", "pocketnode") ?: "pocketnode"
-            val rpcPass = prefs.getString("rpc_password", "") ?: ""
-            val rpc = BitcoinRpcClient(rpcUser, rpcPass, "127.0.0.1", rpcPort)
+            val (rpcUser, rpcPass) = com.pocketnode.util.ConfigGenerator.readCredentials(context)
+                ?: return DEFAULT_SWEEP_FEE_RATE
+            val rpc = BitcoinRpcClient(rpcUser, rpcPass, "127.0.0.1", 8332)
 
             val result = runBlocking {
                 rpc.call("estimatesmartfee", JSONArray().put(6))
             }
-            val feeRateBtcPerKb = result?.optDouble("feerate", -1.0) ?: -1.0
+            val feeRateBtcPerKb = result?.takeIf { !it.optBoolean("_rpc_error", false) }
+                ?.optDouble("feerate", -1.0) ?: -1.0
 
             if (feeRateBtcPerKb <= 0) {
                 Log.w(TAG, "estimatesmartfee returned no estimate, using default")
@@ -139,7 +138,7 @@ class WatchtowerBridge(private val context: Context) {
         val sshPort = prefs.getInt("ssh_port", 22)
         val sshUser = prefs.getString("ssh_user", null)
 
-        if (towerPubKey == null) {
+        if (towerPubKey == null || !prefs.getBoolean("tower_enabled", true)) {
             Log.i(TAG, "initialize: no tower configured, skipping")
             return false
         }
@@ -169,9 +168,9 @@ class WatchtowerBridge(private val context: Context) {
         } else false
 
         // Test SSH fallback if Tor failed
-        val sshOk = if (!torOk && sshHost != null && sshUser != null) {
+        val sshOk = if (!torOk && sshAllowed() && !sshHost.isNullOrEmpty() && !sshUser.isNullOrEmpty()) {
             try {
-                val result = connectViaSsh(native, sshHost, sshPort, sshUser, towerOnion ?: "127.0.0.1",
+                val result = connectViaSsh(native, sshHost, sshPort, sshUser,
                     towerPort, towerPubKeyBytes, clientKey, sweepFeeRate, prefs)
                 val session = result.first
                 val port = result.second
@@ -199,16 +198,25 @@ class WatchtowerBridge(private val context: Context) {
         return reachable
     }
 
+    @Volatile private var lastUnreachableAt = 0L
+    private val RETRY_UNREACHABLE_MS = 5 * 60_000L
+
+    private val queue = WatchtowerQueue(java.io.File(context.filesDir, "watchtower_queue"))
+
+    /**
+     * The SSH tunnel is a direct connection to the home node, so it is only used
+     * when the user hasn't asked for Tor.
+     */
+    private fun sshAllowed(): Boolean = !com.pocketnode.tor.TorManager.enabledFlow.value
+
+    /**
+     * Take new justice data from LDK and deliver everything outstanding to the
+     * tower. LDK hands each item over once, so it goes into [queue] on disk
+     * before any network attempt and leaves only when the tower accepts it.
+     * Returns how many the tower accepted, or -1 with no tower set up.
+     */
+    @Synchronized
     fun drainAndPush(node: Node): Int {
-        val blobs = node.watchtowerDrainJusticeBlobs()
-        if (blobs.isEmpty()) {
-            Log.d(TAG, "No pending justice blobs to push")
-            return 0
-        }
-
-        Log.i(TAG, "Draining ${blobs.size} justice blob(s) for watchtower push")
-
-        // Load tower config
         val prefs = context.getSharedPreferences("watchtower_prefs", Context.MODE_PRIVATE)
         val towerPubKey = prefs.getString("tower_pubkey", null)
         val towerOnion = prefs.getString("tower_onion", null)
@@ -216,11 +224,27 @@ class WatchtowerBridge(private val context: Context) {
         val sshHost = prefs.getString("ssh_host", null)
         val sshPort = prefs.getInt("ssh_port", 22)
         val sshUser = prefs.getString("ssh_user", null)
+        val configured = towerPubKey != null && prefs.getBoolean("tower_enabled", true)
 
-        if (towerPubKey == null) {
-            Log.w(TAG, "Watchtower not configured, skipping push")
+        val blobs = node.watchtowerDrainJusticeBlobs()
+        if (!configured || towerPubKey == null) {
+            // Without a tower there is nowhere to send these, now or later
+            if (blobs.isNotEmpty()) Log.w(TAG, "Watchtower not configured, ${blobs.size} justice blob(s) not kept")
             return -1
         }
+
+        for (blob in blobs) {
+            queue.put(WatchtowerQueue.Entry(
+                blob.channelId, blob.breachTxid, blob.sweepAddress, blob.revocationPubkey,
+                blob.localDelayPubkey, blob.csvDelay.toLong(), blob.toLocalSig,
+                blob.toRemotePubkey, blob.toRemoteSig))
+        }
+        val pending = queue.all()
+        if (pending.isEmpty()) return 0
+        // This runs on every state refresh. With nothing new, an unreachable tower
+        // is retried every few minutes, not every pass.
+        if (blobs.isEmpty() && System.currentTimeMillis() - lastUnreachableAt < RETRY_UNREACHABLE_MS) return 0
+        Log.i(TAG, "${pending.size} justice blob(s) to deliver (${blobs.size} new)")
 
         val clientKey = getOrCreateClientKey()
         val towerPubKeyBytes = hexToBytes(towerPubKey)
@@ -234,12 +258,11 @@ class WatchtowerBridge(private val context: Context) {
             false
         }
 
-        // Fall back to SSH tunnel if Tor failed or no onion address
         var sshSession: Session? = null
         var localPort = -1
-        val sshConnected = if (!connected && sshHost != null && sshUser != null) {
+        val sshConnected = if (!connected && sshAllowed() && !sshHost.isNullOrEmpty() && !sshUser.isNullOrEmpty()) {
             try {
-                val result = connectViaSsh(native, sshHost, sshPort, sshUser, towerOnion ?: "127.0.0.1",
+                val result = connectViaSsh(native, sshHost, sshPort, sshUser,
                     towerPort, towerPubKeyBytes, clientKey, sweepFeeRate, prefs)
                 sshSession = result.first
                 localPort = result.second
@@ -253,20 +276,31 @@ class WatchtowerBridge(private val context: Context) {
         }
 
         if (!connected && !sshConnected) {
-            Log.w(TAG, "Cannot reach watchtower (Tor and SSH both failed), storing locally")
-            return encryptAndStoreLocally(blobs)
+            Log.w(TAG, "Cannot reach the watchtower; ${pending.size} blob(s) kept for the next attempt")
+            lastUnreachableAt = System.currentTimeMillis()
+            return 0
         }
+        sessionFeeRate = sweepFeeRate
 
-        if (connected || sshConnected) sessionFeeRate = sweepFeeRate
-
-        // Push blobs
         var pushed = 0
         try {
-            pushed = pushBlobs(native, blobs)
+            for (entry in pending) {
+                val result = native.wtclient_send_backup(
+                    entry.breachTxid, entry.revocationPubkey, entry.localDelayPubkey,
+                    entry.csvDelay.toInt(), entry.sweepAddress, entry.sweepAddress.size,
+                    entry.toLocalSig, entry.toRemotePubkey, entry.toRemoteSig)
+                if (result == 0) {
+                    queue.remove(entry.id)
+                    pushed++
+                } else {
+                    Log.w(TAG, "Tower did not accept a blob (code $result); kept for the next attempt")
+                }
+            }
+            val remaining = native.wtclient_remaining_updates()
+            Log.i(TAG, "Pushed $pushed blob(s) to tower ($remaining slots remaining, ${queue.size()} waiting)")
             native.wtclient_disconnect()
         } catch (e: Exception) {
-            Log.e(TAG, "Watchtower push failed: ${e.message}, storing locally")
-            pushed = encryptAndStoreLocally(blobs)
+            Log.e(TAG, "Watchtower push failed: ${e.message}; ${queue.size()} blob(s) kept for the next attempt")
         } finally {
             try {
                 if (localPort > 0) sshSession?.delPortForwardingL(localPort)
@@ -339,7 +373,6 @@ class WatchtowerBridge(private val context: Context) {
         sshHost: String,
         sshPort: Int,
         sshUser: String,
-        towerOnion: String,
         towerPort: Int,
         towerPubKey: ByteArray,
         clientKey: ByteArray,
@@ -359,8 +392,9 @@ class WatchtowerBridge(private val context: Context) {
         }
         com.pocketnode.ssh.SshHostKeys.connect(sshSession, 15000)
 
-        val localPort = sshSession.setPortForwardingL(0, towerOnion, towerPort)
-        Log.i(TAG, "SSH tunnel established, local port $localPort -> $towerOnion:$towerPort")
+        // The tower listens on the node itself, so the far end of the tunnel is its loopback
+        val localPort = sshSession.setPortForwardingL(0, "127.0.0.1", towerPort)
+        Log.i(TAG, "SSH tunnel established, local port $localPort -> node 127.0.0.1:$towerPort")
 
         val connectResult = native.wtclient_connect(
             "127.0.0.1:$localPort",
@@ -375,53 +409,6 @@ class WatchtowerBridge(private val context: Context) {
         }
 
         return Triple(sshSession, localPort, connectResult == 0)
-    }
-
-    /**
-     * Push all blobs to the connected tower. Returns number pushed.
-     */
-    private fun pushBlobs(native: WatchtowerNative, blobs: List<WatchtowerJusticeBlob>): Int {
-        var pushed = 0
-        for (blob in blobs) {
-            val result = native.wtclient_send_backup(
-                blob.breachTxid,
-                blob.revocationPubkey,
-                blob.localDelayPubkey,
-                blob.csvDelay.toInt(),
-                blob.sweepAddress,
-                blob.sweepAddress.size,
-                blob.toLocalSig,
-                blob.toRemotePubkey,
-                blob.toRemoteSig
-            )
-            if (result == 0) {
-                pushed++
-                Log.d(TAG, "Pushed blob to tower (${pushed}/${blobs.size})")
-            } else {
-                Log.w(TAG, "Tower rejected blob, storing locally")
-                val encrypted = encryptJusticeBlob(blob)
-                if (encrypted != null) storeEncryptedBlob(blob.breachTxid, encrypted)
-            }
-        }
-        val remaining = native.wtclient_remaining_updates()
-        Log.i(TAG, "Pushed $pushed blob(s) to tower ($remaining slots remaining)")
-        return pushed
-    }
-
-    /**
-     * Fallback: encrypt all blobs and store locally when tower is unreachable.
-     */
-    private fun encryptAndStoreLocally(blobs: List<WatchtowerJusticeBlob>): Int {
-        var count = 0
-        for (blob in blobs) {
-            val encrypted = encryptJusticeBlob(blob)
-            if (encrypted != null) {
-                storeEncryptedBlob(blob.breachTxid, encrypted)
-                count++
-            }
-        }
-        Log.i(TAG, "Stored $count blob(s) locally (tower unreachable)")
-        return count
     }
 
     /**

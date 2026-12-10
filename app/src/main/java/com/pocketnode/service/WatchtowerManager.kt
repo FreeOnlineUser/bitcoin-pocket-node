@@ -107,6 +107,13 @@ class WatchtowerManager(private val context: Context) {
             .remove(KEY_TOWER_URI)
             .remove(KEY_NODE_OS)
             .putBoolean(KEY_ENABLED, false)
+            // The bridge connects from these, so a removed tower must lose them too
+            .remove("tower_pubkey")
+            .remove("tower_onion")
+            .remove("tower_port")
+            .remove("ssh_host")
+            .remove("ssh_port")
+            .remove("ssh_user")
             .apply()
         Log.i(TAG, "Watchtower configuration removed")
     }
