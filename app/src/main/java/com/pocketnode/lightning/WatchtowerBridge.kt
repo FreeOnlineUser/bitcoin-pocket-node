@@ -369,6 +369,15 @@ class WatchtowerBridge(private val context: Context) {
             Log.w(TAG, "Tor connection failed with the saved Tor state; retrying from a clean one")
             result = attempt()
         }
+        // Reaching an onion service fails now and then even when everything is
+        // healthy (the stream opens and then ends). Two more tries cover that.
+        var extra = 0
+        while (result != 0 && extra < 2) {
+            extra++
+            Log.w(TAG, "Tor connection to the tower failed; trying again ($extra of 2)")
+            Thread.sleep(3_000)
+            result = attempt()
+        }
 
         if (result == 0) {
             Log.i(TAG, "Connected to LND tower via legacy Tor (fee rate: $sweepFeeRate sat/kw)")
