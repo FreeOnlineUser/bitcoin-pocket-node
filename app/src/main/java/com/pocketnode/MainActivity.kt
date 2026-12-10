@@ -27,7 +27,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.pocketnode.rpc.BitcoindGuard.install(this)
-        com.pocketnode.rpc.BitcoindGuard.install(this)
 
         // Android 13+ requires runtime permission for notifications
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
