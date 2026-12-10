@@ -85,6 +85,8 @@ object HeadersClient {
         val locator = buildLocator(rpc)
         if (locator.isEmpty()) return@withContext ProbeResult(false, error = "no locator")
 
+        // With Tor on but not up, wait for it: a direct probe would show this phone's address
+        if (TorManager.wantedButNotReady()) return@withContext ProbeResult(false, error = "Tor not ready")
         val torActive = TorManager.enabledFlow.value &&
             TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
         val fromAddrman = peerCandidates(rpc, torActive)

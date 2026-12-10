@@ -29,6 +29,16 @@ class TorManager private constructor(context: Context) {
         /** Whether the user has enabled Tor. */
         val enabledFlow: MutableStateFlow<Boolean> = MutableStateFlow(false)
 
+        /**
+         * True when the user has Tor switched on but the proxy isn't up. Nothing may
+         * connect directly in that state: a blocked or still-starting Tor would
+         * otherwise quietly turn into clearnet traffic.
+         */
+        fun wantedButNotReady(): Boolean = wantedButNotReady(enabledFlow.value, statusFlow.value)
+
+        internal fun wantedButNotReady(enabled: Boolean, status: TorStatus): Boolean =
+            enabled && status != TorStatus.RUNNING
+
         @Volatile
         private var instance: TorManager? = null
 

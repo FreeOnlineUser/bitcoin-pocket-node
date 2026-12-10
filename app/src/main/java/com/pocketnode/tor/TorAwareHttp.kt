@@ -21,6 +21,7 @@ object TorAwareHttp {
      * .onion URLs are used automatically when available.
      */
     fun openConnection(url: String): HttpURLConnection {
+        requireTorIfWanted()
         val torEnabled = TorManager.enabledFlow.value && TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
 
         val targetUrl = if (torEnabled) toOnionUrl(url) else url
@@ -38,8 +39,14 @@ object TorAwareHttp {
      * Returns .onion URL when Tor is running, clearnet otherwise.
      */
     fun baseUrl(clearnetUrl: String): String {
-        val torEnabled = TorManager.enabledFlow.value && TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
+        val torEnabled = TorManager.enabledFlow.value
         return if (torEnabled) toOnionUrl(clearnetUrl) else clearnetUrl
+    }
+
+    private fun requireTorIfWanted() {
+        if (TorManager.wantedButNotReady()) {
+            throw java.io.IOException("Tor is on but not connected yet")
+        }
     }
 
     /**
@@ -73,6 +80,7 @@ object TorAwareHttp {
     fun openRouted(url: String): HttpURLConnection {
         val host = URL(url).host.lowercase()
         val isOnion = host.endsWith(".onion")
+        requireTorIfWanted()
         val torRunning = TorManager.enabledFlow.value &&
             TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
         if (isOnion && !torRunning) {
@@ -88,10 +96,12 @@ object TorAwareHttp {
 
     /**
      * Get a SOCKS proxy for use with OkHttp or other HTTP clients.
-     * Returns Proxy.NO_PROXY if Tor is not running.
+     * Returns Proxy.NO_PROXY only when the user has Tor off. With Tor on but not
+     * up yet it still returns the SOCKS proxy, so the request fails instead of
+     * going out directly.
      */
     fun getProxy(): Proxy {
-        val torEnabled = TorManager.enabledFlow.value && TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
+        val torEnabled = TorManager.enabledFlow.value
         return if (torEnabled) {
             Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", TorManager.SOCKS_PORT))
         } else {

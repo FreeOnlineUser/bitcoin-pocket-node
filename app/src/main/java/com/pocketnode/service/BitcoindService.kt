@@ -213,7 +213,7 @@ class BitcoindService : Service() {
                 if (com.pocketnode.tor.TorManager.statusFlow.value == com.pocketnode.tor.TorManager.TorStatus.RUNNING) {
                     Log.i(TAG, "Tor proxy ready")
                 } else {
-                    Log.w(TAG, "Tor proxy failed to start in 30s — starting bitcoind without proxy")
+                    Log.w(TAG, "Tor proxy not up after 30s; bitcoind still starts onion-only and waits for it")
                 }
             }
 

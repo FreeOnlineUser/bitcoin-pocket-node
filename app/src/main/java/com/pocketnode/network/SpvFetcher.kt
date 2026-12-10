@@ -81,6 +81,10 @@ object SpvFetcher {
                 walkHeight--
             }
 
+            if (TorManager.wantedButNotReady()) {
+                Log.i(TAG, "Tor is on but not ready; SPV scan skipped")
+                return@withContext 0
+            }
             val torActive = TorManager.enabledFlow.value &&
                 TorManager.statusFlow.value == TorManager.TorStatus.RUNNING
 
