@@ -132,7 +132,7 @@ See [Version Selection Design](docs/VERSION-SELECTION.md) for details.
 - **Full Tor privacy** with one toggle: bitcoind peers, Lightning peers (with stream isolation), HTTP API calls, and watchtower all route through embedded Arti SOCKS proxy. 🧅 indicators on all screens when active
 - **BOLT12 support:** send to offers, create reusable offers, variable-amount offers
 - **QR codes:** generate on receive, scan with camera on send (CameraX + ZXing, no Google Play)
-- **Sovereign price discovery** using UTXOracle (BTC/USD from on-chain data, no exchange APIs)
+- **Sovereign price discovery** using UTXOracle (BTC/USD from on-chain data, no exchange APIs). The Kotlin port is [tested against the original Python](docs/UTXORACLE-PARITY.md)
 - **Mempool viewer** with fee estimates, projected blocks, and transaction search
 - **Wallet tracking** with history recovery from mempool.space, transaction hex caching, and gap limit discovery
 - **BlueWallet integration** tested: balance display, transaction history, pull-to-refresh all working on pruned node

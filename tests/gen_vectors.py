@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """Generate UTXOracle test vectors from a live Bitcoin node."""
-import json, http.client, base64, sys
+import argparse, json, http.client, base64, sys
 from math import log10, exp, fabs
 
-def rpc(method, params=[], user="pocketnode", pw="b7fxw3G3CxobeacFm3TjvfQmZpIjVqWo", port=8332):
+_args = argparse.ArgumentParser(description="Generate UTXOracle test vectors from a Bitcoin node's RPC")
+_args.add_argument("--rpcuser", required=True)
+_args.add_argument("--rpcpass", required=True)
+_args.add_argument("--rpcport", type=int, default=8332)
+ARGS = _args.parse_args()
+
+def rpc(method, params=[], user=None, pw=None, port=None):
+    user, pw, port = user or ARGS.rpcuser, pw or ARGS.rpcpass, port or ARGS.rpcport
     auth = base64.b64encode(f"{user}:{pw}".encode()).decode()
     body = json.dumps({"jsonrpc":"1.0","method":method,"params":params})
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
