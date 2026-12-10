@@ -20,6 +20,8 @@ object TorState {
     private const val PREFS = "tor_state"
     private const val KEY_GENERATION = "generation"
     private const val KEY_LAST_RESET = "last_reset"
+    /** The most recent state folder a reset replaced. Only ever one. */
+    const val KEPT_BAD_STATE = "tor_state_bad"
 
     /** A reset is a cold start for Tor, so it isn't repeated while the phone is simply offline. */
     const val MIN_RESET_INTERVAL_MS = 6 * 60 * 60 * 1000L
@@ -50,9 +52,14 @@ object TorState {
         if (!mayReset(p.getLong(KEY_LAST_RESET, 0L), now)) return false
         val old = p.getInt(KEY_GENERATION, 0)
         p.edit().putInt(KEY_GENERATION, old + 1).putLong(KEY_LAST_RESET, now).apply()
-        // The old folders hold nothing of the user's: guard choices and a directory cache
-        File(context.filesDir, stateName(old)).deleteRecursively()
+        // The old folders hold nothing of the user's: guard choices and a directory cache.
+        // The cache goes. The small state folder that went bad is set aside, once,
+        // because it is the evidence a bug report to the Tor project would need.
         File(context.cacheDir, cacheName(old)).deleteRecursively()
+        val bad = File(context.filesDir, stateName(old))
+        val kept = File(context.filesDir, KEPT_BAD_STATE)
+        kept.deleteRecursively()
+        if (!bad.renameTo(kept)) bad.deleteRecursively()
         Log.w(TAG, "Tor state reset: generation ${old + 1}")
         return true
     }
