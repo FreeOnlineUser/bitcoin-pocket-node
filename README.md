@@ -454,6 +454,7 @@ app/src/main/java/com/pocketnode/
 - [LDK-to-LND Watchtower Bridge](docs/LDK-WATCHTOWER-BRIDGE.md)
 - [Desktop Port Design](docs/DESKTOP-PORT.md)
 - [Power Modes Design](docs/POWER-MODES.md)
+- [Background Limits](docs/BACKGROUND-LIMITS.md): when Android kills the node, and what to do
 - [Pruned Node Risk Analysis](docs/PRUNED-NODE-RISK-ANALYSIS.md)
 - [LDK Upstream Contribution](docs/LDK-UPSTREAM-CONTRIBUTION.md)
 - [LDK Anchor Downgrade Bug](docs/LDK-ANCHOR-DOWNGRADE-BUG.md)

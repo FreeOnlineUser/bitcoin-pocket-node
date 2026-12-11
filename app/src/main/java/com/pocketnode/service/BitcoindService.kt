@@ -6,7 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.net.Uri
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import java.io.File
 import com.pocketnode.MainActivity
@@ -31,7 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
  * 1. Extracts the bitcoind binary from assets (first run)
  * 2. Generates bitcoin.conf with random RPC credentials
  * 3. Starts bitcoind as a child process
- * 4. Monitors the process and restarts if needed
+ * 4. Monitors the process and restarts it, a few times, if Android kills it
  * 5. Gracefully shuts down via RPC on stop
  */
 class BitcoindService : Service() {
@@ -44,6 +48,13 @@ class BitcoindService : Service() {
         private const val TAG = "BitcoindService"
         private const val CHANNEL_ID = "bitcoind_channel"
         private const val NOTIFICATION_ID = 1
+        private const val ALERT_CHANNEL_ID = "node_alerts"
+        // Outside the ids already in use: 2 is SyncController's, and transaction
+        // notifications take 1000 + (txid hash % 1000), anywhere from 1 to 1999.
+        private const val KILL_HINT_NOTIFICATION_ID = 2001
+        private const val GAVE_UP_NOTIFICATION_ID = 2002
+        private const val BACKGROUND_LIMITS_DOC =
+            "https://github.com/FreeOnlineUser/bitcoin-pocket-node/blob/main/docs/BACKGROUND-LIMITS.md"
 
         // Accessible from UI for observation — using StateFlow so Compose recomposes
         private val _activeNetworkMonitor = MutableStateFlow<NetworkMonitor?>(null)
@@ -113,6 +124,10 @@ class BitcoindService : Service() {
     private var cachedBinaryPath: File? = null
     private var cachedDataDir: File? = null
     @Volatile private var isRestarting = false
+    /** Set when the app itself stops bitcoind, so its exit is not taken for a kill. */
+    @Volatile private var stopRequested = false
+    private val processLock = Any()
+    private var restartsInARow = 0
 
     // Network-aware sync control
     var networkMonitor: NetworkMonitor? = null
@@ -439,17 +454,9 @@ class BitcoindService : Service() {
                 }
             }
 
-            // Wait for process to exit — but if it was replaced by restartForMode,
-            // the new process is already running, so don't mark as stopped
-            val exitCode = withContext(Dispatchers.IO) { process.waitFor() }
-            if (bitcoindProcess === process) {
-                // This was the active process — it exited for real
-                _isRunning.value = false
-                Log.i(TAG, "bitcoind exited with code $exitCode")
-                updateNotification("Stopped (exit: $exitCode)")
-            } else {
-                Log.i(TAG, "bitcoind process replaced by restart (exit: $exitCode)")
-            }
+            superviseBitcoind(process)
+        } catch (e: CancellationException) {
+            throw e  // the service is being destroyed: no "Error" notification
         } catch (e: Exception) {
             _isRunning.value = false
             Log.e(TAG, "Failed to start bitcoind", e)
@@ -552,10 +559,14 @@ class BitcoindService : Service() {
         isRestarting = false
 
         // Start with new args
-        val process = startBitcoindProcess(binaryPath, dataDir, burstMode)
-        bitcoindProcess = process
+        val process = synchronized(processLock) {
+            stopRequested = false
+            startBitcoindProcess(binaryPath, dataDir, burstMode).also { bitcoindProcess = it }
+        }
         _isRunning.value = true
         updateNotification("Running")
+        // The supervisor of the previous process has returned; watch this one.
+        serviceScope.launch { superviseBitcoind(process) }
 
         // Re-establish RPC connection for PowerModeManager
         val creds = ConfigGenerator.readCredentials(this@BitcoindService)
@@ -684,10 +695,140 @@ class BitcoindService : Service() {
         }
     }
 
+    /**
+     * Waits for [first] to exit. When the app stopped or replaced it, returns. When it was
+     * killed by the system (SIGKILL: Android 12+'s phantom process killer, or low memory),
+     * records it, tells the user once how to avoid it, and starts bitcoind again after
+     * 30 s, 2 min, 8 min; after three kills in a row the node stays stopped until the user
+     * restarts it. Any other exit is logged and left alone, as before.
+     */
+    private suspend fun superviseBitcoind(first: Process) {
+        var process = first
+        var startedAt = SystemClock.elapsedRealtime()
+        while (true) {
+            val exitCode = withContext(Dispatchers.IO) { process.waitFor() }
+            if (stopRequested || bitcoindProcess !== process) {
+                Log.i(TAG, "bitcoind stopped or replaced by the app (exit: $exitCode)")
+                return
+            }
+            _isRunning.value = false
+            val uptimeMs = SystemClock.elapsedRealtime() - startedAt
+            val reason = BitcoindExit.describe(exitCode)
+            Log.w(TAG, "bitcoind exited unexpectedly: $reason after ${uptimeMs / 1000}s")
+            if (!BitcoindExit.killedBySystem(exitCode)) {
+                updateNotification("Stopped (exit: $exitCode)")
+                return
+            }
+            recordKill()
+            showKillHintOnce()
+            restartsInARow = BitcoindExit.restartsSoFar(restartsInARow, uptimeMs)
+            val wait = BitcoindExit.restartDelayMs(restartsInARow)
+            if (wait == null) {
+                Log.w(TAG, "bitcoind killed ${restartsInARow + 1} times in a row, not restarting")
+                notifyAlert(
+                    GAVE_UP_NOTIFICATION_ID, "Node stopped",
+                    "Android stopped the node ${restartsInARow + 1} times in a row. Open Pocket Node to start it again.",
+                    Intent(this, MainActivity::class.java)
+                )
+                // A start request is ignored while this instance is alive, so end it:
+                // the next start from the app gets a fresh service.
+                stopSelf()
+                return
+            }
+            restartsInARow++
+            updateNotification("Killed by Android, restarting in ${wait / 1000}s")
+            delay(wait)
+            val binaryPath = cachedBinaryPath ?: return
+            val dataDir = cachedDataDir ?: return
+            val burstMode = PowerModeManager.modeFlow.value != PowerModeManager.Mode.MAX
+            process = try {
+                synchronized(processLock) {
+                    if (stopRequested || bitcoindProcess !== process) return
+                    startBitcoindProcess(binaryPath, dataDir, burstMode).also { bitcoindProcess = it }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to restart bitcoind", e)
+                updateNotification("Error: ${e.message}")
+                return
+            }
+            startedAt = SystemClock.elapsedRealtime()
+            Log.i(TAG, "bitcoind restarted after a kill ($restartsInARow/${BitcoindExit.MAX_RESTARTS})")
+            _isRunning.value = true
+            updateNotification("Running")
+            ConfigGenerator.readCredentials(this)?.let { creds ->
+                startNotificationUpdater(BitcoinRpcClient(creds.first, creds.second))
+            }
+            val restarted = process
+            serviceScope.launch {
+                try {
+                    restarted.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line -> Log.d(TAG, "bitcoind: $line") }
+                    }
+                } catch (_: java.io.IOException) {}
+            }
+        }
+    }
+
+    /** Count and time of system kills, for the user and for bug reports. */
+    private fun recordKill() {
+        val prefs = getSharedPreferences("pocketnode_prefs", MODE_PRIVATE)
+        prefs.edit()
+            .putInt("bitcoind_kill_count", prefs.getInt("bitcoind_kill_count", 0) + 1)
+            .putLong("bitcoind_last_kill_time", System.currentTimeMillis())
+            .apply()
+    }
+
+    /**
+     * One notification explaining the kill. Without the battery exemption it opens
+     * Android's battery optimization list, where the user can pick Pocket Node (no
+     * special permission needed); with it, it opens the background limits document.
+     * Shown once for each of the two cases.
+     */
+    private fun showKillHintOnce() {
+        val exempt = getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(packageName) == true
+        val key = if (exempt) "kill_hint_shown_exempt" else "kill_hint_shown"
+        val prefs = getSharedPreferences("pocketnode_prefs", MODE_PRIVATE)
+        if (prefs.getBoolean(key, false)) return
+        prefs.edit().putBoolean(key, true).apply()
+
+        val text = if (exempt) {
+            "Android stopped the node in the background. Tap for what else can keep it running."
+        } else {
+            "Android stopped the node in the background. Tap, then set Pocket Node to " +
+                "\"Not optimized\" (or \"Unrestricted\") so it can keep running."
+        }
+        val intent = if (exempt) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(BACKGROUND_LIMITS_DOC))
+        } else {
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        }
+        notifyAlert(KILL_HINT_NOTIFICATION_ID, "Node stopped by Android", text, intent)
+    }
+
+    private fun notifyAlert(id: Int, title: String, text: String, intent: Intent) {
+        val pendingIntent = PendingIntent.getActivity(
+            this, id, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = Notification.Builder(this, ALERT_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(id, notification)
+    }
+
     private suspend fun stopBitcoind() {
         // Only ever wait on (or kill) the processes that exist now. A new service
         // instance may start a fresh bitcoind while this one is still waiting.
-        val targets = findBitcoindPids().toSet()
+        val targets = synchronized(processLock) {
+            stopRequested = true
+            findBitcoindPids().toSet()
+        }
         try {
             // Try graceful RPC shutdown first
             val creds = ConfigGenerator.readCredentials(this)
@@ -748,6 +889,10 @@ class BitcoindService : Service() {
         }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(
+            NotificationChannel(ALERT_CHANNEL_ID, "Node alerts", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { description = "Why the node stopped and what to do about it" }
+        )
     }
 
     /**
