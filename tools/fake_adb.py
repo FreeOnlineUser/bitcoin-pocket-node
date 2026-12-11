@@ -41,7 +41,7 @@ def main() -> int:
     # syntactically valid gives an error and no answer, even if "we would recognise it" from its prefix.
     syntax = subprocess.run(["sh", "-n", "-c", cmd], capture_output=True, text=True, check=False)
     if syntax.returncode != 0:
-        # One line, as the phone prints it: bash (macOS sh) spreads its message over two
+        # One line, as the phone prints it: where sh is bash the message comes on two
         print(f"/system/bin/sh: syntax error: {' '.join(syntax.stderr.split())}", file=sys.stderr)
         return 2
     if cmd in s.get("denied", []):
