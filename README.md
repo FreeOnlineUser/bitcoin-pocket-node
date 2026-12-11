@@ -465,6 +465,7 @@ app/src/main/java/com/pocketnode/
 - [iOS Port Feasibility](docs/IOS-PORT.md)
 - [Phone-to-Phone Sharing](docs/PHONE-TO-PHONE.md)
 - [Measuring a Node on a Phone](docs/MEASURING.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## Roadmap
 
