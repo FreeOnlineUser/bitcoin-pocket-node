@@ -759,6 +759,19 @@ class PowerModeManager private constructor(private val context: Context) {
         _nextBurstFlow.value = 0L
     }
 
+    /**
+     * bitcoind was started again outside a mode change (after a system kill) and came
+     * up with its network on. In Low and Away the network is off between bursts, and a
+     * metered burst never touches it, so put it back.
+     */
+    suspend fun onBitcoindRestarted() {
+        val client = rpc ?: return
+        if (_modeFlow.value == Mode.MAX || _initialSyncHold.value) return
+        if (walletHoldingNetwork || channelHoldingNetwork || networkHoldCount > 0) return
+        if (burstMutex.isLocked) return  // a running burst switches it off when it ends
+        setNetworkActive(client, false)
+    }
+
     private suspend fun setNetworkActive(client: BitcoinRpcClient, active: Boolean) {
         // Never disable network during initial block download
         if (!active && _initialSyncHold.value) {

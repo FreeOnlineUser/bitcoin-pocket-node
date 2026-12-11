@@ -91,4 +91,20 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        // The service stopped itself after repeated system kills while this screen
+        // stayed alive, so onCreate's auto-start will not run. Its notification says
+        // to open the app, and this is that start.
+        if (BitcoindService.startOnNextOpen && !BitcoindService.isRunningFlow.value) {
+            BitcoindService.startOnNextOpen = false
+            val intent = Intent(this, BitcoindService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
+    }
 }

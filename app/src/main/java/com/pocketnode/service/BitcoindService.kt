@@ -53,6 +53,8 @@ class BitcoindService : Service() {
         // notifications take 1000 + (txid hash % 1000), anywhere from 1 to 1999.
         private const val KILL_HINT_NOTIFICATION_ID = 2001
         private const val GAVE_UP_NOTIFICATION_ID = 2002
+        /** Set when the service gives up after repeated system kills; MainActivity starts the node on its next onStart. */
+        @Volatile var startOnNextOpen = false
         private const val BACKGROUND_LIMITS_DOC =
             "https://github.com/FreeOnlineUser/bitcoin-pocket-node/blob/main/docs/BACKGROUND-LIMITS.md"
 
@@ -732,6 +734,7 @@ class BitcoindService : Service() {
                 )
                 // A start request is ignored while this instance is alive, so end it:
                 // the next start from the app gets a fresh service.
+                startOnNextOpen = true
                 stopSelf()
                 return
             }
@@ -756,7 +759,19 @@ class BitcoindService : Service() {
             _isRunning.value = true
             updateNotification("Running")
             ConfigGenerator.readCredentials(this)?.let { creds ->
-                startNotificationUpdater(BitcoinRpcClient(creds.first, creds.second))
+                val rpc = BitcoinRpcClient(creds.first, creds.second)
+                startNotificationUpdater(rpc)
+                if (burstMode) serviceScope.launch {
+                    // Low/Away keep the network off between bursts; a fresh bitcoind has it on
+                    for (i in 1..60) {
+                        val info = try { rpc.getBlockchainInfo() } catch (_: Exception) { null }
+                        if (info != null && !info.has("_rpc_error")) {
+                            powerModeManager?.onBitcoindRestarted()
+                            break
+                        }
+                        delay(2000)
+                    }
+                }
             }
             val restarted = process
             serviceScope.launch {
