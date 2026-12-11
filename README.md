@@ -303,11 +303,12 @@ Built-in peer browser using mempool.space API. Browse nodes by:
 - JDK 17
 - Bitcoin Core 30.4, 31.2 and 32.1 sources (stock tags, plus the Android fdsan patch)
 
-### Build bitcoind for ARM64
-See [docs/cross-compile-android.md](docs/cross-compile-android.md)
-
-### Build ldk-node for ARM64
-See [docs/ldk-node-android-build.md](docs/ldk-node-android-build.md). Covers the Rust cross-compile, UniFFI binding generation, and AAR packaging.
+### Build the native libraries
+The repository carries the built libraries in `app/src/main/jniLibs/arm64-v8a/`, so the app builds without this step.
+To rebuild them from source and compare hashes, run `scripts/native/build.sh` (needs Docker on x86_64). See
+[docs/NATIVE-LIBS.md](docs/NATIVE-LIBS.md) for what each library is built from, and
+[docs/cross-compile-android.md](docs/cross-compile-android.md) and
+[docs/ldk-node-android-build.md](docs/ldk-node-android-build.md) for the details of the bitcoind and ldk-node builds.
 
 ### Build the Android app
 ```bash
@@ -438,6 +439,7 @@ app/src/main/java/com/pocketnode/
 ## Documentation
 
 - [Build Guide](docs/build-android-arm64.md)
+- [Native Libraries: sources, hashes, rebuilding](docs/NATIVE-LIBS.md)
 - [Cross-Compile Guide](docs/cross-compile-android.md)
 - [ldk-node Android Build](docs/ldk-node-android-build.md)
 - [Tor Integration](docs/tor-integration.md)

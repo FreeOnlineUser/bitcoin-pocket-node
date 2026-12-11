@@ -15,3 +15,8 @@ app/src/main/assets/libc++_shared.so
 # Signing keystore (never commit)
 release-keystore.jks
 keystore.properties
+
+# Output of scripts/native/build.sh
+scripts/native/out/
+
+__pycache__/
