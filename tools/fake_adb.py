@@ -41,7 +41,8 @@ def main() -> int:
     # syntactically valid gives an error and no answer, even if "we would recognise it" from its prefix.
     syntax = subprocess.run(["sh", "-n", "-c", cmd], capture_output=True, text=True, check=False)
     if syntax.returncode != 0:
-        print(f"/system/bin/sh: syntax error: {syntax.stderr.strip()}", file=sys.stderr)
+        # One line, as the phone prints it: bash (macOS sh) spreads its message over two
+        print(f"/system/bin/sh: syntax error: {' '.join(syntax.stderr.split())}", file=sys.stderr)
         return 2
     if cmd in s.get("denied", []):
         print(f"{cmd.split()[-1]}: Permission denied", file=sys.stderr)
