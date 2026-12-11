@@ -31,8 +31,8 @@ android {
         applicationId = "com.pocketnode"
         minSdk = 28
         targetSdk = 34
-        versionCode = 76
-        versionName = "0.39.8-alpha"
+        versionCode = 78
+        versionName = "0.39.9-alpha"
 
         // Only include ARM64 native libs (bitcoind + libbwt_jni)
         ndk {
