@@ -287,22 +287,19 @@ fun NodeStatusScreen(
                     lastBlockTime = info.optLong("time", 0)
                     pruned = info.optBoolean("pruned", false)
 
-                    // Detect AssumeUTXO: chainstate_snapshot dir exists
+                    // getblockchaininfo describes the active chain. After a snapshot
+                    // load that is the snapshot chain, which still has to catch up
+                    // from the snapshot height to the tip. The background chain's
+                    // height comes from getchainstates, asked only while the
+                    // snapshot folder is on disk.
+                    blockHeight = rpcBlocks
                     val snapshotDir = java.io.File(context.filesDir, "bitcoin/chainstate_snapshot")
-                    assumeUtxoActive = snapshotDir.exists() && (snapshotDir.listFiles()?.size ?: 0) > 2
-
-                    if (assumeUtxoActive) {
-                        // Background validation is what getblockchaininfo reports
-                        bgValidationHeight = rpcBlocks
-                        // The snapshot chain is at the tip — use headers as effective block height
-                        blockHeight = headerHeight
-                        // Override last block time to current (snapshot chain is at tip)
-                        lastBlockTime = System.currentTimeMillis() / 1000
-                        ibd = false // snapshot chain is not in IBD
-                    } else {
-                        blockHeight = rpcBlocks
-                        bgValidationHeight = -1
-                    }
+                    val snapshotOnDisk = snapshotDir.exists() && (snapshotDir.listFiles()?.size ?: 0) > 2
+                    bgValidationHeight = if (snapshotOnDisk) {
+                        com.pocketnode.snapshot.Chainstates.backgroundHeight(rpc.call("getchainstates"))
+                    } else -1
+                    // Only once the snapshot chain itself has reached the tip
+                    assumeUtxoActive = bgValidationHeight >= 0 && !ibd && syncProgress >= 0.9999
 
                     // Force Max mode during initial block download
                     if (ibd && !PowerModeManager.initialSyncHoldFlow.value) {
@@ -316,6 +313,8 @@ fun NodeStatusScreen(
                     // Calculate sync speed (for non-assumeutxo or background validation display)
                     val newBlocks = if (assumeUtxoActive) bgValidationHeight else blockHeight
                     val now = System.currentTimeMillis()
+                    // The rate of one chain says nothing about the other
+                    if (newBlocks < prevBlockHeight - 1000) blocksPerSecond = 0.0
                     if (prevBlockHeight > 0 && newBlocks > prevBlockHeight && prevCheckTime > 0) {
                         val elapsed = (now - prevCheckTime) / 1000.0
                         if (elapsed > 0) {
@@ -352,8 +351,8 @@ fun NodeStatusScreen(
                         "$blocksBehind block${if (blocksBehind == 1L) "" else "s"} waiting for WiFi (saving mobile data)$spvNote"
                     } else ""
                     val newStatus = when {
-                        assumeUtxoActive -> "Synced (validating)"
                         deferred -> "Synced (deferred)"
+                        assumeUtxoActive -> "Synced (validating)"
                         syncProgress >= 0.9999 && !ibd && blocksBehind <= 1 -> "Synced"
                         syncProgress >= 0.9999 && !ibd && blocksBehind > 1 -> "Catching up"
                         syncProgress >= 0.9999 -> "Almost synced"

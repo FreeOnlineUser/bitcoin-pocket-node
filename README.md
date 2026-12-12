@@ -485,8 +485,8 @@ app/src/main/java/com/pocketnode/
 
 ## Known Issues
 
-- 16KB page alignment warning on GrapheneOS (cosmetic only)
-- `getblockchaininfo` reports background validation progress, not snapshot chain tip (AssumeUTXO path only)
+- The bitcoind binaries are 4 KB page aligned. Devices that use 16 KB pages are untested.
+- The AssumeUTXO (snapshot download) path has not been run end to end on Core 30 and later.
 
 ## License
 
